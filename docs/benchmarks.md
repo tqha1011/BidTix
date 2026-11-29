@@ -525,7 +525,8 @@ passes has under 1% failed requests and a p95 under 500 ms over all requests.
   of 10 connections busy on average); at 100 open a request waited 62 to 71 ms for a connection. PostgreSQL used 162 to
   195% of its 400%. Neither the CPU limit nor the pool size was changed, so which to raise first is not known.
 - **About 5 ms of application CPU per request** (4 CPUs at roughly 770 req/s). Where it goes was not profiled. The seat
-  map (about a fifth of all requests, each loading and returning 1,000 seats) is a suspect, not a finding.
+  map (about a fifth of all requests, each loading and returning 1,000 seats) was suspected; the comparison
+  [after changing how it is read](#seat-map-read-with-projections-before-and-after) bears that out.
 
 **Do not compare these with the earlier runs.** Three things differ at once: the traffic is heavier (seat maps, up to 4
 tickets, contested seats, resends, old orders), booking does more work (the per-buyer limit, the key kept on the order),
@@ -541,6 +542,40 @@ Running both versions of the code on one day under one scenario would show the p
 **Caveats:** one laptop with k6 on it (k6 used under one core and at most 648 MB); the cause of the low clock was not
 found (while the application ran the CPU averaged only 42 to 44 °C); a closed model slows its own sending when answers
 are slow; the shares and quantities are assumed, not taken from real traffic; a booking reserves stock and does not pay.
+
+### Seat map read with projections: before and after
+
+The results above were measured before this change. Commit `734443e` changes only how `GET .../seats` reads: the seats
+go straight from the query into the response (a projection) instead of being loaded as 1,000 entities first, and one
+query instead of two says whether the event exists, who may see it and whether it has the zone.
+
+**Method** (2026-11-29, [raw tables](load-test-log.md), run 29): the code before (`c72ac09`, the application code of the
+runs above) and after (`734443e`), each built from a checkout of its own, in the order before, after, before, after; the
+rush with 100 requests open, 4 CPUs each, a fresh stack and warm-up per pass, two measurements of 60 s per pass.
+**Rule, set before the runs:** it counts as less application CPU per request only if all four measurements of the new
+code are below all four of the old.
+
+Values are first and second measurement of the pass:
+
+| pass | req/s | p95 ms, all | p95 ms, bookings | p95 ms, seat map | app CPU ms per request |
+|---|--:|--:|--:|--:|--:|
+| before 1 | 796 / 730 | 386 / 415 | 499 / 540 | 210 / 231 | 4.85 / 5.08 |
+| **after 1** | 1,786 / 1,605 | 178 / 209 | 236 / 299 | 88 / 97 | 2.13 / 2.32 |
+| before 2 | 660 / 688 | 463 / 440 | 584 / 566 | 252 / 243 | 6.05 / 5.80 |
+| **after 2** | 1,799 / 1,511 | 175 / 227 | 224 / 310 | 90 / 104 | 2.16 / 2.32 |
+
+- **The rule is met.** On average the new code answered 2.3 times as many requests (1,675 against 719 per second) with 59%
+  less application CPU per request (2.2 against 5.4 ms).
+- **Bookings gained too**, although their code did not change. A connection was held 2.6 to 3.3 ms on average instead of
+  6.5 to 7.9, and a request waited 27 to 33 ms for one instead of 61 to 73. PostgreSQL used 245 to 270% of its 400%
+  instead of 179 to 191%.
+- **Still correct:** no failed request, timeout or wrong answer in any measurement, tickets and seats matched the orders
+  after every pass, no `ERROR` line in the application logs.
+- **Part of the gain may be the clock.** While the application ran, the CPU averaged 1.60 and 1.68 GHz in the passes after
+  and 1.33 and 1.11 GHz in those before; the cause was not found. Even if CPU time shrank fully in proportion to the
+  clock, the new code would still need about 1.8 times less of it.
+- **Not shown:** how much each of the two changes contributes, other numbers of open requests, and the sale day. The
+  load generator also worked harder after the change (115 to 122% of a core, against 85 to 88%).
 
 ## Load test through the API
 
