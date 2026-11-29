@@ -24,6 +24,10 @@ services:
   cache:
     image: 'redis:8.6.1-alpine'
     container_name: 'bidtix-redis'
+    labels:
+      # Spring Boot's Compose support connects to Redis with the host and port only, without the password. Ignored here,
+      # the settings of spring.data.redis in application.yaml apply.
+      org.springframework.boot.ignore: 'true'
     ports:
       - '127.0.0.1:6379:6379'
     volumes:

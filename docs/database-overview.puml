@@ -1,0 +1,106 @@
+@startuml database-overview
+' The overview shown in the README: the columns that carry the rules, and the main relations only.
+' Every table, column and foreign key is in database.puml.
+!pragma layout smetana
+hide circle
+hide empty members
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam roundcorner 8
+skinparam defaultFontSize 15
+skinparam nodesep 25
+skinparam ranksep 40
+
+package "who and what is on sale" #ECFDF5 {
+  entity users {
+    email
+    role : CUSTOMER, ORGANIZER, ADMIN
+  }
+  entity venues {
+    name, city
+  }
+  entity events {
+    status : DRAFT, PUBLISHED, CANCELLED
+    sale_starts_at, sale_ends_at
+    max_tickets_per_user
+  }
+  entity ticket_zones {
+    zone_type : SEATED, GENERAL_ADMISSION
+    price
+    capacity, available_quantity
+  }
+  entity seats {
+    row_label, seat_number
+    status : AVAILABLE, HELD, SOLD,
+        RESERVED_FOR_AUCTION
+  }
+}
+
+package "booking and payment" #FFF7ED {
+  entity orders {
+    source : BOOKING, AUCTION
+    status : PENDING_PAYMENT,
+        PAID, CANCELLED
+    total_amount, expires_at
+    ==
+    <i>one order per user and key</i>
+  }
+  entity order_items {
+    quantity, unit_price
+  }
+  entity tickets {
+    status : VALID, USED, CANCELLED
+    ==
+    <i>one live ticket per seat</i>
+  }
+  entity payments {
+    amount, txn_ref
+    status : PENDING, SUCCEEDED,
+        FAILED, CANCELLED,
+        REFUND_PENDING, REFUNDED
+    ==
+    <i>one success per order</i>
+  }
+}
+
+package "auction" #FDF2F8 {
+  entity auctions {
+    status : SCHEDULED, LIVE,
+        AWAITING_PAYMENT, SETTLED,
+        FAILED, CANCELLED
+    current_price, bid_count
+    ends_at
+    ==
+    <i>one open auction per seat</i>
+  }
+  entity bids {
+    amount
+    ==
+    <i>amount unique per auction</i>
+  }
+  entity auction_offers {
+    offer_rank, expires_at
+    status : PENDING, ACCEPTED, EXPIRED
+    ==
+    <i>one pending offer per auction</i>
+  }
+}
+
+users ||--o{ events : organizes
+venues ||--o{ events
+events ||--o{ ticket_zones
+ticket_zones ||--o{ seats
+
+users ||--o{ orders : buys
+ticket_zones ||--o{ order_items
+seats |o--o{ order_items
+orders ||--o{ order_items
+order_items ||--o{ tickets
+orders ||--o{ payments
+
+ticket_zones ||--o{ auctions
+users ||--o{ bids : bids
+auctions ||--o{ bids
+bids ||--o{ auction_offers
+orders |o--o| auction_offers
+@enduml

@@ -1,0 +1,267 @@
+@startuml database
+' Generated from the migrated database; created_at, updated_at and version are left out.
+' Smetana is PlantUML's built-in layout engine, so Graphviz need not be installed.
+!pragma layout smetana
+title BidTix database
+hide circle
+hide empty members
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam roundcorner 6
+skinparam nodesep 50
+skinparam ranksep 70
+
+package "user, auth, common" #EEF2FF {
+  entity users {
+    * id : bigint <<PK>>
+    --
+    * public_id : uuid <<UQ>>
+    * email : varchar(255) <<UQ>>
+    * password_hash : varchar(100)
+    * full_name : varchar(100)
+    * role : varchar(20)
+    * status : varchar(20)
+  }
+  entity refresh_tokens {
+    * id : bigint <<PK>>
+    --
+    * user_id : bigint <<FK>>
+    * token_hash : varchar(64) <<UQ>>
+    * expires_at : timestamptz
+    revoked_at : timestamptz
+  }
+  entity idempotency_keys {
+    * id : bigint <<PK>>
+    --
+    * user_id : bigint <<FK>>
+    * idem_key : varchar(64)
+    * request_method : varchar(10)
+    * request_path : varchar(255)
+    * request_hash : varchar(64)
+    * status : varchar(20)
+    response_status : integer
+    response_body : jsonb
+    * expires_at : timestamptz
+    claim_token : uuid
+    ==
+    unique (user_id, idem_key)
+  }
+}
+
+package "event" #ECFDF5 {
+  entity venues {
+    * id : bigint <<PK>>
+    --
+    * name : varchar(200)
+    * address : varchar(500)
+    * city : varchar(100)
+    * public_id : uuid <<UQ>>
+  }
+  entity events {
+    * id : bigint <<PK>>
+    --
+    * public_id : uuid <<UQ>>
+    * organizer_id : bigint <<FK>>
+    * venue_id : bigint <<FK>>
+    * title : varchar(200)
+    description : text
+    * starts_at : timestamptz
+    * ends_at : timestamptz
+    * sale_starts_at : timestamptz
+    * sale_ends_at : timestamptz
+    * max_tickets_per_user : integer
+    * status : varchar(20)
+    cancelled_at : timestamptz
+    auctions_cleaned_at : timestamptz
+    orders_cleaned_at : timestamptz
+  }
+  entity ticket_zones {
+    * id : bigint <<PK>>
+    --
+    * event_id : bigint <<FK>>
+    * name : varchar(100)
+    * zone_type : varchar(20)
+    * price : bigint
+    * capacity : integer
+    available_quantity : integer
+    * public_id : uuid <<UQ>>
+    ==
+    unique (event_id, name)
+  }
+  entity seats {
+    * id : bigint <<PK>>
+    --
+    * zone_id : bigint <<FK>>
+    * row_label : varchar(10)
+    * seat_number : integer
+    * status : varchar(30)
+    held_by_order_id : bigint <<FK>>
+    hold_expires_at : timestamptz
+    * public_id : uuid <<UQ>>
+    ==
+    unique (zone_id, row_label, seat_number)
+  }
+}
+
+package "booking" #FFF7ED {
+  entity orders {
+    * id : bigint <<PK>>
+    --
+    * public_id : uuid <<UQ>>
+    * user_id : bigint <<FK>>
+    * event_id : bigint <<FK>>
+    * source : varchar(20)
+    * status : varchar(20)
+    * total_amount : bigint
+    * currency : varchar(3)
+    * expires_at : timestamptz
+    paid_at : timestamptz
+    * order_code : varchar(20) <<UQ>>
+    idempotency_key : varchar(64)
+    ==
+    <i>one order per (user, idempotency key)</i>
+  }
+  entity order_items {
+    * id : bigint <<PK>>
+    --
+    * order_id : bigint <<FK>>
+    * zone_id : bigint <<FK>>
+    seat_id : bigint <<FK>>
+    * quantity : integer
+    * unit_price : bigint
+  }
+  entity tickets {
+    * id : bigint <<PK>>
+    --
+    * public_id : uuid <<UQ>>
+    * order_id : bigint <<FK>>
+    * order_item_id : bigint <<FK>>
+    * event_id : bigint <<FK>>
+    * zone_id : bigint <<FK>>
+    seat_id : bigint <<FK>>
+    * owner_id : bigint <<FK>>
+    * status : varchar(20)
+    used_at : timestamptz
+    idempotency_key : varchar(64)
+    ==
+    <i>one ticket not CANCELLED per seat</i>
+  }
+}
+
+package "auction" #FDF2F8 {
+  entity auctions {
+    * id : bigint <<PK>>
+    --
+    * public_id : uuid <<UQ>>
+    * event_id : bigint <<FK>>
+    * zone_id : bigint <<FK>>
+    seat_id : bigint <<FK>>
+    * start_price : bigint
+    * min_increment : bigint
+    reserve_price : bigint
+    current_price : bigint
+    leading_bidder_id : bigint <<FK>>
+    * bid_count : integer
+    * starts_at : timestamptz
+    * ends_at : timestamptz
+    * anti_snipe_window_sec : integer
+    * extension_sec : integer
+    * status : varchar(20)
+    ==
+    <i>one open auction per seat</i>
+  }
+  entity bids {
+    * id : bigint <<PK>>
+    --
+    * public_id : uuid <<UQ>>
+    * auction_id : bigint <<FK>>
+    * bidder_id : bigint <<FK>>
+    * amount : bigint
+    ==
+    unique (auction_id, amount)
+  }
+  entity auction_offers {
+    * id : bigint <<PK>>
+    --
+    * auction_id : bigint <<FK>>
+    * bid_id : bigint <<FK>>
+    * user_id : bigint <<FK>>
+    * offer_rank : integer
+    order_id : bigint <<FK>> <<UQ>>
+    * status : varchar(20)
+    * expires_at : timestamptz
+    ==
+    unique (auction_id, offer_rank)
+    <i>one PENDING offer per auction</i>
+  }
+}
+
+package "payment" #FEFCE8 {
+  entity payments {
+    * id : bigint <<PK>>
+    --
+    * public_id : uuid <<UQ>>
+    * order_id : bigint <<FK>>
+    * provider : varchar(20)
+    provider_txn_id : varchar(100)
+    * amount : bigint
+    * currency : varchar(3)
+    * status : varchar(20)
+    failure_reason : varchar(255)
+    raw_response : jsonb
+    * txn_ref : varchar(100)
+    requested_at : timestamptz
+    refund_requested_at : timestamptz
+    * refund_attempts : integer
+    refund_next_attempt_at : timestamptz
+    * refund_queries : integer
+    refund_next_query_at : timestamptz
+    * status_queries : integer
+    next_status_query_at : timestamptz
+    ==
+    unique (provider, provider_txn_id)
+    unique (provider, txn_ref)
+    <i>one SUCCEEDED payment per order</i>
+  }
+  entity payment_webhook_events {
+    * id : bigint <<PK>>
+    --
+    * provider : varchar(20)
+    * provider_event_id : varchar(100)
+    * payload : jsonb
+    processed_at : timestamptz
+    ==
+    unique (provider, provider_event_id)
+  }
+}
+
+auctions ||--o{ auction_offers
+bids ||--o{ auction_offers
+orders |o--o| auction_offers
+users ||--o{ auction_offers
+events ||--o{ auctions
+users |o--o{ auctions : leading_bidder_id
+seats |o--o{ auctions
+ticket_zones ||--o{ auctions
+auctions ||--o{ bids
+users ||--o{ bids : bidder_id
+users ||--o{ events : organizer_id
+venues ||--o{ events
+users ||--o{ idempotency_keys
+orders ||--o{ order_items
+seats |o--o{ order_items
+ticket_zones ||--o{ order_items
+events ||--o{ orders
+users ||--o{ orders
+orders ||--o{ payments
+users ||--o{ refresh_tokens
+orders |o--o{ seats : held_by_order_id
+ticket_zones ||--o{ seats
+events ||--o{ ticket_zones
+events ||--o{ tickets
+orders ||--o{ tickets
+order_items ||--o{ tickets
+users ||--o{ tickets : owner_id
+seats |o--o{ tickets
+ticket_zones ||--o{ tickets
+@enduml

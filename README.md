@@ -9,7 +9,7 @@
   <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-source%20of%20truth-4169E1?logo=postgresql&logoColor=white">
   <img alt="Redis" src="https://img.shields.io/badge/Redis-cache%20%26%20gate-DC382D?logo=redis&logoColor=white">
   <img alt="Testcontainers" src="https://img.shields.io/badge/tests-Testcontainers-9B59B6">
-  <img alt="Status: work in progress" src="https://img.shields.io/badge/status-work%20in%20progress-f59e0b">
+  <img alt="Status: complete" src="https://img.shields.io/badge/status-complete-2ea44f">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -22,7 +22,8 @@ The goal is to get the hard backend problems right rather than to build a long f
 double-sold seats, no lost bids, safe client retries, short and correct transactions, and caching that never decides
 who gets a ticket.
 
-**Contents:** [Project summary](#project-summary) · [Architecture](#architecture) · [Data flows](#data-flows) ·
+**Contents:** [Project summary](#project-summary) · [Architecture](#architecture) · [Database](#database) ·
+[Data flows](#data-flows) ·
 [Engineering decisions](#engineering-decisions) · [Measured results](#measured-results) · [Testing](#testing) ·
 [Getting started](#getting-started) · [Limitations and roadmap](#limitations-and-roadmap) ·
 [Documentation](#documentation)
@@ -37,7 +38,7 @@ The facts about this project in one place, for a portfolio, a CV or a quick revi
 | **One line** | A concert ticketing backend (fixed-price booking and live auctions) built to stay correct under heavy concurrency |
 | **Type** | Personal portfolio project, backend only |
 | **Author** | Tran Quang Ha ([@tqha1011](https://github.com/tqha1011)) |
-| **Period** | Started November 2026, still in progress |
+| **Period** | November 2026 |
 | **Stack** | Java 21, Spring Boot 4 (Web MVC, Data JPA, Security), PostgreSQL, Flyway, Redis, VNPAY, JUnit 5, Testcontainers, k6, Prometheus, Grafana, Docker, GitHub Actions |
 | **Architecture** | Modular monolith, package-by-feature, layered inside each module |
 | **Evidence** | 661 automated tests, reproducible [benchmarks](docs/benchmarks.md), [load test log](docs/load-test-log.md), 6 [architecture decision records](docs/ADR) |
@@ -61,7 +62,8 @@ all on one PostgreSQL database with Redis used only where losing it cannot break
   scenario it raised throughput 2.2 times and cut median latency from 113 ms to 54 ms (median of three runs; another run
   the same day gave 1.8 times).
 - **Payments that survive bad timing:** signed callbacks are stored, applied exactly once, and marked for refund when
-  the order can no longer take the money.
+  the order can no longer take the money. A card payment was confirmed end to end on VNPAY's sandbox
+  ([how](#trying-a-payment-on-the-sandbox)).
 - **Safe with several instances:** background jobs claim their rows with `FOR UPDATE SKIP LOCKED`.
 - **Load tested as a ticket rush:** 1,458 to 1,766 requests/s with p95 370 to 424 ms at 200 concurrent requests, 0.00%
   failed (70% reads including 1,000-seat maps, 30% bookings by buyers competing for seats; one application instance and
@@ -81,8 +83,8 @@ all on one PostgreSQL database with Redis used only where losing it cannot break
 payment gateway integration, caching and rate limiting with Redis, JWT authentication, integration and concurrency
 testing, benchmarking and load testing, writing architecture decision records.
 
-**Scope of these claims.** Payments run against VNPAY's sandbox only, and refunds are not proven there yet. All
-performance figures come from simulated traffic on one laptop. There is no web or mobile client. See [Limitations and roadmap](#limitations-and-roadmap).
+**Scope of these claims.** Payments run against VNPAY's sandbox only: a successful card payment was confirmed there,
+refunds are not proven there yet. All performance figures come from simulated traffic on one laptop. There is no web or mobile client. See [Limitations and roadmap](#limitations-and-roadmap).
 
 **Quoting the performance figures** (for a portfolio or a CV):
 
@@ -138,24 +140,28 @@ flowchart LR
 - **One error format:** RFC 9457 `ProblemDetail` with a stable error code, including errors raised inside security
   filters.
 
-Dependencies between the business modules go one way (an arrow means "uses"):
-
-```mermaid
-flowchart LR
-    auction --> booking
-    auction --> event
-    auction --> payment
-    booking --> event
-    booking --> payment
-    auth --> user
-    event --> user
-    booking --> user
-    auction --> user
-```
+Dependencies between the business modules go one way: `auction` uses `booking`, `event` and `payment`; `booking` uses
+`event` and `payment`; `auth`, `event`, `booking` and `auction` use `user`.
 
 Why a monolith: inventory, locking and transactions are easiest to get right, and to test, with one transactional
 database. Entities in different modules refer to each other by id only, which keeps a later split possible without
 paying for distributed transactions now.
+
+## Database
+
+One PostgreSQL database with fifteen tables. The overview shows the twelve that carry the business, with the columns the
+rules depend on. The lines in italics are rules the database keeps by itself, with unique indexes, when requests race.
+
+[![Overview of the BidTix database](docs/images/database-overview.svg)](docs/images/database-overview.svg)
+
+- **On sale:** an event has ticket zones. A seated zone has seats; a standing zone counts `available_quantity`.
+- **Booking:** an order has items and payments. Tickets are issued only when a payment succeeds.
+- **Auction:** bids belong to an auction. The right to buy is an offer, which gets an order of its own.
+
+[Full diagram](docs/images/database.svg) with every table, column and foreign key (`*` marks a required column);
+`refresh_tokens`, `idempotency_keys` and `payment_webhook_events` appear only there. Details:
+[`docs/database-schema.md`](docs/database-schema.md). Both pictures come from PlantUML files in `docs/`; after a
+migration, edit them and export again with `java -jar plantuml.jar -tsvg -o images 'docs/database*.puml'`.
 
 ## Data flows
 
@@ -280,22 +286,17 @@ customer who paid in time.
 An organizer can cancel only more than 3 days before the start. The request only changes the event's status. The jobs look for cancelled events and undo what was sold, so a crash or a
 request that was still running is picked up by a later run.
 
-```mermaid
-flowchart LR
-    cancel["Organizer cancels<br/>event CANCELLED"]
-    auctions["Open auctions cancelled,<br/>offers expired,<br/>unpaid auction orders cancelled"]
-    unpaid["Unpaid booking orders cancelled,<br/>stock released"]
-    paid["Paid orders and tickets cancelled,<br/>payment REFUND_PENDING<br/>one transaction per order"]
-    refund["Refund job asks VNPAY"]
-    done["Event marked cleaned up,<br/>at least 5 minutes after the cancellation"]
-
-    cancel --> auctions --> done
-    cancel --> unpaid --> done
-    cancel --> paid --> done
-    paid --> refund
-```
+The jobs call off open auctions, cancel unpaid orders and give their stock back, and cancel paid orders with their
+tickets, one transaction per order, marking each payment for refund. An event is marked as cleaned up at least 5 minutes
+after the cancellation.
 
 ### Lifecycles
+
+**Order:** `PENDING_PAYMENT` → `PAID`, or `CANCELLED` when the deadline passes. Cancelling the event cancels both
+unpaid and paid orders.
+
+<details>
+<summary>State diagrams of a seat, an auction and a payment</summary>
 
 **Seat**
 
@@ -310,9 +311,6 @@ stateDiagram-v2
     RESERVED_FOR_AUCTION --> SOLD: winner pays
     RESERVED_FOR_AUCTION --> AVAILABLE: auction failed or cancelled
 ```
-
-**Order:** `PENDING_PAYMENT` → `PAID`, or `CANCELLED` when the deadline passes. Cancelling the event cancels both
-unpaid and paid orders.
 
 **Auction**
 
@@ -348,6 +346,8 @@ stateDiagram-v2
     SUCCEEDED --> REFUND_PENDING: event cancelled
     REFUND_PENDING --> REFUNDED: VNPAY confirms
 ```
+
+</details>
 
 ## Engineering decisions
 
@@ -480,6 +480,23 @@ The API reference is generated from the code: <http://localhost:8080/swagger-ui/
 does not read `.env` by itself). VNPAY must be able to reach the callback URL over public HTTPS, so local testing
 needs a tunnel. Setting `bidtix.payment.refund-cron` to `-` turns the refund jobs off.
 
+#### Trying a payment on the sandbox
+
+```bash
+set -a; source .env; set +a     # VNP_TMNCODE and VNP_HASH_SECRET
+make run-local
+ngrok http 8080                 # in another terminal; any HTTPS tunnel will do
+```
+
+Register `https://<tunnel-host>/api/v1/payments/vnpay/ipn` as the IPN URL on VNPAY's side, with HMAC-SHA512 as the hash
+type (setting `VNP_IPN_URL` does nothing). Then book, call `POST /api/v1/orders/{orderCode}/payments` and pay on the
+page it returns, with a test card from VNPAY's sandbox documentation. The tunnel exposes the whole application, so do
+not open one over the sample data, whose passwords are written above.
+
+Tried on 2026-11-29: a domestic test card (NCB), 100,000 VND. VNPAY's callback (user agent `VNPAY GATEWAY/2.0`) reached
+the application through ngrok and was answered `RspCode` `00`; the order became `PAID`, the payment `SUCCEEDED`, and one
+ticket was issued. A declined or cancelled payment, a refund and the status query were not tried this way.
+
 ### Monitoring
 
 Runs the application in a container, with Prometheus and Grafana beside it:
@@ -546,6 +563,7 @@ Done:
 - [x] Ticket check-in at the gate
 - [x] Per-user ticket limit
 - [x] Observability: custom metrics, a Prometheus endpoint kept off the public ports, a Grafana dashboard and alert rules
+- [x] A payment on the VNPAY sandbox confirmed end to end through the callback (2026-11-29)
 
 Next:
 
