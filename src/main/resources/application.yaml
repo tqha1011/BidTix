@@ -101,8 +101,9 @@ bidtix:
     policies:
       auth-login:    { limit: 5, window: 1m, fail-open: false }       # per IP
       auth-register: { limit: 3, window: 1m, fail-open: false }       # per IP
-      # per logged-in user, every other API: a burst of 15, then 3 more requests every 10 s (18 a minute)
-      default-user:  { algorithm: token-bucket, capacity: 15, refill-tokens: 3, refill-every: 10s, fail-open: true }
+      # per logged-in user, every other API: a burst of 60, then 10 more requests every 5 s (120 a minute). A page of a
+      # client makes several calls and an auction is polled, so the limit stops floods, not ordinary use.
+      default-user:  { algorithm: token-bucket, capacity: 60, refill-tokens: 10, refill-every: 5s, fail-open: true }
       # VNPAY's IPN, per IP: all of VNPAY's calls come from a few addresses, so the limit is wide. Fail-open, because the
       # signature is what protects the route and a payment must still be confirmed while Redis is down.
       vnpay-ipn:     { algorithm: token-bucket, capacity: 100, refill-tokens: 20, refill-every: 1s, fail-open: true }

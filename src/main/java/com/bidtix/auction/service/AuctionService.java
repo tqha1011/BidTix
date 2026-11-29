@@ -122,7 +122,7 @@ public class AuctionService {
             throw new BusinessException(ErrorCode.ZONE_SOLD_OUT, "No ticket left in this zone to auction");
         }
 
-        return AuctionResponse.from(auction, event.getPublicId(), zone.getPublicId(), seat == null ? null : seat.getPublicId());
+        return AuctionResponse.from(auction, event, zone, seat);
     }
 
     /**
@@ -144,18 +144,18 @@ public class AuctionService {
             auctions = auctionRepository.findByEventIdAndStatusIn(event.getId(), statuses, pageable);
         }
 
-        Map<Long, UUID> eventIds = new HashMap<>();
+        Map<Long, Event> events = new HashMap<>();
         eventRepository.findAllById(auctions.map(Auction::getEventId).toSet())
-                .forEach(e -> eventIds.put(e.getId(), e.getPublicId()));
-        Map<Long, UUID> zoneIds = new HashMap<>();
+                .forEach(e -> events.put(e.getId(), e));
+        Map<Long, TicketZone> zones = new HashMap<>();
         zoneRepository.findAllById(auctions.map(Auction::getZoneId).toSet())
-                .forEach(z -> zoneIds.put(z.getId(), z.getPublicId()));
-        Map<Long, UUID> seatIds = new HashMap<>();
+                .forEach(z -> zones.put(z.getId(), z));
+        Map<Long, Seat> seats = new HashMap<>();
         seatRepository.findAllById(auctions.stream().map(Auction::getSeatId).filter(Objects::nonNull).collect(Collectors.toSet()))
-                .forEach(s -> seatIds.put(s.getId(), s.getPublicId()));
+                .forEach(s -> seats.put(s.getId(), s));
 
-        return PageResponse.from(auctions.map(a -> AuctionResponse.from(a, eventIds.get(a.getEventId()),
-                zoneIds.get(a.getZoneId()), a.getSeatId() == null ? null : seatIds.get(a.getSeatId()))));
+        return PageResponse.from(auctions.map(a -> AuctionResponse.from(a, events.get(a.getEventId()),
+                zones.get(a.getZoneId()), a.getSeatId() == null ? null : seats.get(a.getSeatId()))));
     }
 
     /**
@@ -191,11 +191,10 @@ public class AuctionService {
     }
 
     private AuctionResponse toResponse(Auction auction) {
-        UUID eventId = eventRepository.findById(auction.getEventId()).orElseThrow().getPublicId();
-        UUID zoneId = zoneRepository.findById(auction.getZoneId()).orElseThrow().getPublicId();
-        UUID seatId = auction.getSeatId() == null ? null
-                : seatRepository.findById(auction.getSeatId()).orElseThrow().getPublicId();
-        return AuctionResponse.from(auction, eventId, zoneId, seatId);
+        Event event = eventRepository.findById(auction.getEventId()).orElseThrow();
+        TicketZone zone = zoneRepository.findById(auction.getZoneId()).orElseThrow();
+        Seat seat = auction.getSeatId() == null ? null : seatRepository.findById(auction.getSeatId()).orElseThrow();
+        return AuctionResponse.from(auction, event, zone, seat);
     }
 
     /** One auction for the caller, who is also told whether they lead it. */

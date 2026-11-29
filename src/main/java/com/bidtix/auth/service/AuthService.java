@@ -27,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Locale;
+import java.util.UUID;
 
 /**
  * Register, login, refresh and logout.
@@ -50,6 +51,13 @@ public class AuthService {
     private final AuthenticationManager authenticationManager;
     private final PasswordEncoder passwordEncoder;
     private final AuthProperties properties;
+
+    /** The account behind a verified access token. */
+    @Transactional(readOnly = true)
+    public User currentUser(UUID publicId) {
+        return userRepository.findByPublicId(publicId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOTFOUND));
+    }
 
     /**
      * Creates a CUSTOMER account. The role is never taken from the request.

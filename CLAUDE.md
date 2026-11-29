@@ -48,6 +48,7 @@ seat-hold or payment flow).
 > `GET /events?page=&size=` (published events that have not started, soonest first); both are cached in Redis with
 > a short TTL (so is the venue list), and publishing evicts the event pages. Only CUSTOMERs can register, so ADMIN/ORGANIZER users must be
 > inserted by SQL for now.
+> `GET /api/v1/me` (any logged-in user, `MeController` in `auth`) returns the caller's id, email, name and role.
 > Reading for buyers: `GET /events/{id}` (event with zones and what is left in each) and
 > `GET /events/{id}/zones/{zoneId}/seats` (seat map; a draft is visible to its organizer only, 404 for others; neither is
 > cached), `GET /orders`, `GET /orders/{code}` and `GET /tickets` (CUSTOMER, own rows only).
@@ -62,7 +63,7 @@ seat-hold or payment flow).
 > `GET /auctions/{id}/bids` (history with bidder names), and `POST /auctions/{id}/cancel` (ORGANIZER, owner; only SCHEDULED or LIVE without bids, one conditional UPDATE, ticket back on sale).
 > `POST /api/v1/auctions` (ORGANIZER, owner of a PUBLISHED event) creates a SCHEDULED auction for
 > one seat or one standing ticket and takes that ticket out of sale in the same transaction (`AuctionService.createAuction`);
-> `GET /api/v1/auctions?status=&eventPublicId=&page=&size=` (any logged-in user) lists auctions soonest ending first, open ones (SCHEDULED, LIVE) by default, with the public ids of the auction, event, zone and seat; it is not cached because price and bid count change on every bid. `AuctionActivationJob` (every 5 s) opens it, SCHEDULED to LIVE, once `starts_at` has passed (one conditional UPDATE with
+> `GET /api/v1/auctions?status=&eventPublicId=&page=&size=` (any logged-in user) lists auctions soonest ending first, open ones (SCHEDULED, LIVE) by default, with the public ids of the auction, event, zone and seat and the event title, zone name, row and seat number; it is not cached because price and bid count change on every bid. `AuctionActivationJob` (every 5 s) opens it, SCHEDULED to LIVE, once `starts_at` has passed (one conditional UPDATE with
 > `FOR UPDATE SKIP LOCKED`; there is no manual "start" endpoint, so a bid is only accepted on a LIVE auction).
 > `AuctionClosingJob` (every minute, one transaction per auction) closes a LIVE auction whose `ends_at` has passed: a winner (price and
 > at least the reserve) makes it AWAITING_PAYMENT with an AUCTION order and a rank-1 offer that share one deadline; no bid or a price
@@ -144,6 +145,9 @@ background job sets it (see `BookingGateRedisDownTest`).
 
 `compose.yaml` labels Redis `org.springframework.boot.ignore`: Spring Boot's Compose support would connect to it without
 the password, so keep the label while Redis has `requirepass`.
+
+`docs/fe-guide/` describes the API for clients. A change to a route, to a request or response field, to an error code or to
+a rate limit must update it, `types.ts` included.
 
 Swagger UI: `http://localhost:8080/swagger-ui/index.html` · OpenAPI: `/v3/api-docs`. Both are public,
 as are `/api/v1/auth/**`, the VNPAY callback routes `/api/v1/payments/vnpay/{ipn,return}`, `/actuator/health` (status only) and
@@ -427,7 +431,7 @@ JWT encoder/decoder and `JwtUtil`, `PasswordEncoder`, `AuthenticationManager`, `
 - Counters live in Redis (one Lua script each), configured under `bidtix.rate-limit.policies` in application.yaml.
   A policy is `fixed-window` (`limit`, `window`) or `token-bucket` (`capacity`, `refill-tokens`, `refill-every`; the
   refill is worked out when a request arrives, there is no background job), plus `fail-open`. Today: login and
-  register are fixed windows per IP, `default-user` is a bucket of 15 tokens refilled by 3 every 10 s, `vnpay-ipn` is a wide
+  register are fixed windows per IP, `default-user` is a bucket of 60 tokens refilled by 10 every 5 s, `vnpay-ipn` is a wide
   fail-open bucket per IP (100, refilled by 20 every second), `check-in` is a
   fail-open bucket per organizer (60, refilled by 10 every second). `RateLimitInterceptor` runs after Spring Security, on `/api/**`: a controller
   method or class with `@RateLimited(policy = ..., by = IP|USER)` uses that policy; otherwise a logged-in caller gets

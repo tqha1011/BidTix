@@ -38,12 +38,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * IP address or user.
  */
 @TestPropertySource(properties = {
-        "bidtix.rate-limit.policies.default-user.capacity=3",   // 3 tokens instead of 15: keeps the HTTP test short
+        "bidtix.rate-limit.policies.default-user.capacity=3",   // 3 tokens instead of 60: keeps the HTTP test short
         // policies that only exist for the tests
         "bidtix.rate-limit.policies.test-short.limit=2",
         "bidtix.rate-limit.policies.test-short.window=1s",
         "bidtix.rate-limit.policies.test-short.fail-open=true",
-        // the real default-user shape: a bucket of 15, 3 more every 10 s (too slow to refill during a test)
+        // a bucket of 15, 3 more every 10 s (too slow to refill during a test)
         "bidtix.rate-limit.policies.test-burst.algorithm=token-bucket",
         "bidtix.rate-limit.policies.test-burst.capacity=15",
         "bidtix.rate-limit.policies.test-burst.refill-tokens=3",

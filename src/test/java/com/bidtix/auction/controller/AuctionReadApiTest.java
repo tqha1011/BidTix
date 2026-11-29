@@ -33,6 +33,35 @@ class AuctionReadApiTest extends ApiTest {
                 .andExpect(jsonPath("$.reservePrice").doesNotExist());
     }
 
+    /** A client shows an auction without reading its event and seat map as well. */
+    @Test
+    void anAuctionNamesItsEventZoneAndSeat_alsoInTheList() throws Exception {
+        UUID event = Catalog.event(jdbc, user("ORGANIZER"), "PUBLISHED");
+        UUID seated = Catalog.seatedZone(jdbc, event, 2);
+        UUID standing = Catalog.standingZone(jdbc, event, 5, 4);
+        UUID seatAuction = auction(seated, Catalog.seats(jdbc, seated).get(1));
+        UUID standingAuction = auction(standing, null);
+        UUID caller = user("CUSTOMER");
+
+        mvc.perform(get("/api/v1/auctions/{id}", seatAuction).with(as(caller, "CUSTOMER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.eventTitle").value("Concert"))
+                .andExpect(jsonPath("$.zoneName").value("Seated " + seated))
+                .andExpect(jsonPath("$.rowLabel").value("A"))
+                .andExpect(jsonPath("$.seatNumber").value(2));
+        mvc.perform(get("/api/v1/auctions?eventPublicId={event}", event).with(as(caller, "CUSTOMER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[?(@.publicId == '%s')].rowLabel".formatted(seatAuction)).value("A"))
+                .andExpect(jsonPath("$.items[?(@.publicId == '%s')].seatNumber".formatted(seatAuction)).value(2))
+                .andExpect(jsonPath("$.items[?(@.publicId == '%s')].eventTitle".formatted(standingAuction)).value("Concert"))
+                .andExpect(jsonPath("$.items[?(@.publicId == '%s')].zoneName".formatted(standingAuction))
+                        .value("Standing " + standing));
+        mvc.perform(get("/api/v1/auctions/{id}", standingAuction).with(as(caller, "CUSTOMER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rowLabel").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.seatNumber").value(org.hamcrest.Matchers.nullValue()));
+    }
+
     /** Lets a client warn before a bidder outbids themselves, and tell a bidder whose answer got lost that it counted. */
     @Test
     void oneAuctionTellsTheCaller_andOnlyTheCaller_whetherTheyLead() throws Exception {

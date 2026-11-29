@@ -41,7 +41,7 @@ The facts about this project in one place, for a portfolio, a CV or a quick revi
 | **Period** | November 2026 |
 | **Stack** | Java 21, Spring Boot 4 (Web MVC, Data JPA, Security), PostgreSQL, Flyway, Redis, VNPAY, JUnit 5, Testcontainers, k6, Prometheus, Grafana, Docker, GitHub Actions |
 | **Architecture** | Modular monolith, package-by-feature, layered inside each module |
-| **Evidence** | 661 automated tests, reproducible [benchmarks](docs/benchmarks.md), [load test log](docs/load-test-log.md), 6 [architecture decision records](docs/ADR) |
+| **Evidence** | 665 automated tests, reproducible [benchmarks](docs/benchmarks.md), [load test log](docs/load-test-log.md), 6 [architecture decision records](docs/ADR) |
 
 **The problem.** When a popular concert goes on sale, thousands of requests compete for the same seats within seconds,
 clients retry, payment results arrive late or twice, and unpaid orders must give their stock back. Each of these can
@@ -571,6 +571,7 @@ Next:
 
 ## Documentation
 
+- [`docs/fe-guide/`](docs/fe-guide/README.md): the HTTP API for a front end, module by module, with TypeScript types
 - [`docs/database-schema.md`](docs/database-schema.md): tables, constraints and the concurrency strategy
 - [`docs/ADR/`](docs/ADR): architecture decision records
   - [ADR-0001](docs/ADR/0001-hold-seats-with-a-conditional-update.md): hold seats with a conditional UPDATE

@@ -160,9 +160,9 @@ class RateLimitServiceTest {
 
         RateLimitProperties.Policy user = bound.policies().get(RateLimitProperties.DEFAULT_USER_POLICY);
         assertThat(user.algorithm()).isEqualTo(RateLimitProperties.Algorithm.TOKEN_BUCKET);
-        assertThat(user.capacity()).isEqualTo(15);
-        assertThat(user.refillTokens()).isEqualTo(3);
-        assertThat(user.refillEvery()).isEqualTo(Duration.ofSeconds(10));
+        assertThat(user.capacity()).isEqualTo(60);
+        assertThat(user.refillTokens()).isEqualTo(10);
+        assertThat(user.refillEvery()).isEqualTo(Duration.ofSeconds(5));
         assertThat(user.failOpen()).isTrue();
 
         RateLimitProperties.Policy login = bound.policies().get("auth-login");
