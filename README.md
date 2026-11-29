@@ -149,15 +149,19 @@ paying for distributed transactions now.
 
 ## Database
 
-Fifteen tables in one PostgreSQL database. In the diagram `*` marks a required column, and the lines in italics are
-partial unique indexes: rules the database itself keeps when requests race. Select the picture to open it full size.
+One PostgreSQL database with fifteen tables. The overview shows the twelve that carry the business, with the columns the
+rules depend on. The lines in italics are rules the database keeps by itself, with unique indexes, when requests race.
 
-[![Entity-relationship diagram of the BidTix database](docs/images/database.svg)](docs/images/database.svg)
+[![Overview of the BidTix database](docs/images/database-overview.svg)](docs/images/database-overview.svg)
 
-`created_at`, `updated_at`, `version`, check constraints and plain indexes are left out; see
-[`docs/database-schema.md`](docs/database-schema.md) and the migrations. The source is
-[`docs/database.puml`](docs/database.puml) (PlantUML). After a migration, edit it and export the picture again with
-`java -jar plantuml.jar -tsvg -o images docs/database.puml`.
+- **On sale:** an event has ticket zones. A seated zone has seats; a standing zone counts `available_quantity`.
+- **Booking:** an order has items and payments. Tickets are issued only when a payment succeeds.
+- **Auction:** bids belong to an auction. The right to buy is an offer, which gets an order of its own.
+
+[Full diagram](docs/images/database.svg) with every table, column and foreign key (`*` marks a required column);
+`refresh_tokens`, `idempotency_keys` and `payment_webhook_events` appear only there. Details:
+[`docs/database-schema.md`](docs/database-schema.md). Both pictures come from PlantUML files in `docs/`; after a
+migration, edit them and export again with `java -jar plantuml.jar -tsvg -o images 'docs/database*.puml'`.
 
 ## Data flows
 
