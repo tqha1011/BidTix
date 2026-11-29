@@ -15,7 +15,8 @@ cd "$(dirname "$0")/.." || exit 1
 
 mains() { cat /sys/class/power_supply/A*/online 2>/dev/null | head -1; }
 browsers() { pgrep -c -x 'brave|chrome|chromium|firefox|zen-bin' || true; }
-editors() { pgrep -fc '[/]idea|[j]etbrains' || true; }
+# jetbrainsd is the Toolbox's idle background service, not an editor
+editors() { pgrep -af '[/]idea|[j]etbrains' | grep -vc 'jetbrainsd' || true; }
 
 if [[ ${FORCE:-0} != 1 ]]; then
     [[ $(mains) != 0 ]] || { echo "campaign: the machine runs on battery; plug it in" >&2; exit 1; }
