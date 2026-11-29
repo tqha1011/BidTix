@@ -96,7 +96,8 @@ seat-hold or payment flow).
 > the key while the outcome is unknown (no answer, 5xx) and makes a new one otherwise. This route is deliberately not in
 > `bidtix.idempotency.paths`: the filter would answer a resend with 409 while the first runs, and for 2 minutes after a
 > crash. A key used for another ticket is not refused.
-> Neither refunds nor querydr answers about a payment have been seen to work against the VNPAY sandbox. Rate limits exist for login, register, the VNPAY callback and
+> A successful sandbox card payment and its IPN were seen working end to end on 2026-11-29 (README, "Trying a payment on the
+> sandbox"). Neither refunds nor querydr answers about a payment have been seen to work against the VNPAY sandbox. Rate limits exist for login, register, the VNPAY callback and
 > logged-in callers; any other public route needs `@RateLimited` when it is added. Cache rule: whatever adds or removes events from the public list, or changes what it shows, (publish, update and cancel do) must evict
 > `CacheConfig.EVENTS`, and whatever changes a venue must evict `CacheConfig.VENUES` and `CacheConfig.VENUE_PAGES`
 > (adding one: only `VENUE_PAGES`).
@@ -140,6 +141,9 @@ the app will not start without them) and `./mvnw -B -ntp verify` on `ubuntu-late
 tagged `benchmark` and skipped. To reproduce a CI run locally: `make keys && ./mvnw -B -ntp verify` (Docker needed). A failed run keeps
 `target/surefire-reports/` as an artifact. `bidtix.scheduling.enabled=false` turns the `@Scheduled` jobs off; only a test that would race with a
 background job sets it (see `BookingGateRedisDownTest`).
+
+`compose.yaml` labels Redis `org.springframework.boot.ignore`: Spring Boot's Compose support would connect to it without
+the password, so keep the label while Redis has `requirepass`.
 
 Swagger UI: `http://localhost:8080/swagger-ui/index.html` · OpenAPI: `/v3/api-docs`. Both are public,
 as are `/api/v1/auth/**`, the VNPAY callback routes `/api/v1/payments/vnpay/{ipn,return}`, `/actuator/health` (status only) and
