@@ -18,13 +18,16 @@ import com.bidtix.user.infrastructure.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /**
  * A cancellation from start to end, through the real services and both jobs: an event with a paid order, an unpaid order
@@ -43,6 +46,7 @@ class CancelledEventFlowTest extends PostgresIntegrationTest {
     @Autowired ZoneService zones;
     @Autowired JdbcTemplate jdbc;
     @Autowired PayableOrders payableOrders;
+    @Autowired TransactionTemplate tx;
 
     @Test
     void everythingSoldForACancelledEventIsUndone_andTheEventIsMarkedCleaned() {
@@ -57,6 +61,7 @@ class CancelledEventFlowTest extends PostgresIntegrationTest {
         events.cancel(f.organizer().getPublicId(), f.eventId());
         auctionJob.cancelAuctionsOfCancelledEvents();
         orderJob.cancelOrdersOfCancelledEvents();
+        waitForOtherRuns(f);
 
         assertThat(jdbc.queryForObject("select status from auctions where public_id = ?", String.class, auction))
                 .isEqualTo("CANCELLED");
@@ -72,7 +77,24 @@ class CancelledEventFlowTest extends PostgresIntegrationTest {
         auctionJob.cancelAuctionsOfCancelledEvents();
         orderJob.cancelOrdersOfCancelledEvents();
 
-        assertThat(marks(f)).containsExactly(true, true);
+        // when a scheduled run is marking the event at the same moment, its commit is a moment away
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> assertThat(marks(f)).containsExactly(true, true));
+    }
+
+    /**
+     * Returns once no other run holds anything of this event. The scheduled jobs share the database: what they have
+     * locked is skipped by the test's runs ({@code SKIP LOCKED}) and changes only when they commit. The rows are locked
+     * in the order the jobs take them: offers, then orders, then auctions.
+     */
+    private void waitForOtherRuns(Fixture f) {
+        tx.executeWithoutResult(status -> {
+            jdbc.queryForList("select o.id from auction_offers o join auctions a on a.id = o.auction_id "
+                    + "join events e on e.id = a.event_id where e.public_id = ? order by o.id for update of o", f.eventId());
+            jdbc.queryForList("select o.id from orders o join events e on e.id = o.event_id "
+                    + "where e.public_id = ? order by o.id for update of o", f.eventId());
+            jdbc.queryForList("select a.id from auctions a join events e on e.id = a.event_id "
+                    + "where e.public_id = ? order by a.id for update of a", f.eventId());
+        });
     }
 
     private UUID awaitingPayment(Fixture f) {
