@@ -61,7 +61,9 @@ A gate that **can only refuse**, in front of step 1 of `BookingService.bookTicke
 | Cache the stock for reads and refuse from the cache | A cached number would have to be kept in step with every sale, which is the counter problem again. |
 
 ## Consequences
-**Gains** (`make bench-gate`, `docs/benchmarks.md`, full `bookTicket` flow, 500 users, pool of 10 connections)
+**Gains** (`make bench-gate`, `docs/benchmarks.md`, full `bookTicket` flow, 500 users, pool of 10 connections). These
+are the figures of 2026-11-16, which the decision was taken on. Measured again on 2026-11-29, after booking had changed,
+the gain was smaller (1.8x selling out, 2.4x on one hot seat); the current figures are in `docs/benchmarks.md`.
 - Sold-out standing zone: 969 to 2,301 ops/s (2.4x), median latency 479 ms to 4.6 ms; 4,064 of 4,967 refusals were
   answered without touching PostgreSQL.
 - One hot seat: 2,027 to 6,976 ops/s (3.4x).

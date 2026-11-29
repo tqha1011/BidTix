@@ -58,18 +58,20 @@ all on one PostgreSQL database with Redis used only where losing it cannot break
   the conditional update handled about 7.6 times more operations per second than optimistic locking, which also turned
   away 35% of requests while tickets remained.
 - **Fast refusals:** a short-lived Redis flag rejects requests already known to fail. On the booking flow in a sell-out
-  scenario it raised throughput 2.4 times and cut median latency from 479 ms to 4.6 ms.
+  scenario it raised throughput 1.8 times and cut median latency from 76 ms to 42 ms (median of three runs).
 - **Payments that survive bad timing:** signed callbacks are stored, applied exactly once, and marked for refund when
   the order can no longer take the money.
 - **Safe with several instances:** background jobs claim their rows with `FOR UPDATE SKIP LOCKED`.
-- **Load tested over HTTP:** 1,300+ requests/s with p95 under 500 ms at up to 200 concurrent requests and no failed
-  request (70% reads, 30% bookings, half of them numbered seats and half standing tickets; one application instance and
-  PostgreSQL, 4 CPUs each; one laptop; three [runs](#measured-results) at 200). Over those three runs 888,510 bookings
-  left the stock counter and the seats matching the orders.
+- **Load tested as a ticket rush:** 684 to 795 requests/s with p95 382 to 444 ms at 100 concurrent requests, 0.00%
+  failed (70% reads including 1,000-seat maps, 30% bookings by buyers competing for seats; one application instance and
+  PostgreSQL, 4 CPUs each; one laptop; six [measurements](#measured-results) over three runs). The stock counter and the
+  seats matched the orders after every run.
 - **Settings checked by measurement:** a connection pool of 30 gave 38 to 57% of the throughput of the default 10, and
-  Java 21 virtual threads showed no gain in throughput, so both defaults stayed.
-- **Checked under a simulated sale:** in 30 minutes with up to 1,000 shoppers and 150 bidders (259,006 requests, one run
-  on 2 CPUs) 99.98% of requests succeeded and all 15 data integrity checks passed.
+  Java 21 virtual threads showed no gain in throughput, so both defaults stayed
+  ([measured](docs/load-test-log.md) on 2026-11-27 on earlier code with standing tickets only).
+- **Checked under a simulated sale:** in 30 minutes with 3,000 shoppers waiting for the opening and 150 bidders (351,607
+  requests, one run on 2 CPUs) 99.98% of requests succeeded and all 16 data integrity checks passed. The opening minute
+  was slow: p95 8.8 s.
 
 **Skills shown:** concurrency control and transaction design, PostgreSQL locking and constraints, idempotent APIs,
 payment gateway integration, caching and rate limiting with Redis, JWT authentication, integration and concurrency
@@ -80,18 +82,14 @@ performance figures come from simulated traffic on one laptop. There is no web o
 
 **Quoting the performance figures** (for a portfolio or a CV):
 
-- Keep the conditions with the number: 4 CPUs each for the application and PostgreSQL, 70% reads and 30% bookings
-  (half numbered seats, half standing tickets), one laptop that also ran the load generator. They are not production
-  capacity.
-- The p95 under 500 ms is over **all** requests. Bookings alone reached 614 ms at 200 concurrent requests.
-- 200 concurrent requests holds for that mix only. With standing tickets only, p95 reached 669 ms at 200; for that
-  traffic quote p95 under 350 ms at up to 150 concurrent requests.
+- Keep the conditions with the number: 4 CPUs each for the application and PostgreSQL, 70% reads and 30% bookings, one
+  laptop that also ran the load generator. They are not production capacity.
+- The p95 under 500 ms at 100 concurrent requests is over **all** requests. Bookings alone took 496 to 568 ms.
 - "Concurrent requests" means requests open at the same moment, not users.
-- A booking in the load test reserves stock; it does not pay. Each seat booking asks for its own seat: buyers competing
-  for one seat are covered by the concurrency tests, not by these figures.
-- The load test and the sale day are different tests: do not combine their figures.
-- Do not state that seat bookings are faster than standing ones, or a speed-up between 2 and 4 CPUs: neither cause was
-  isolated.
+- A booking in the load test reserves stock; it does not pay.
+- The rush, the sale day (2 CPUs) and the booking gate benchmark are different tests: do not combine their figures.
+- Figures from earlier scenarios (such as 1,300 or 2,000 requests/s) were measured on lighter traffic and earlier code.
+  Do not quote them as current.
 - The runs with several instances in the load test log are inconclusive experiments, not results to quote.
 
 ## Architecture
@@ -380,70 +378,47 @@ so compare the figures with each other rather than reading them as production ca
 
 ![Throughput of each strategy per scenario at 500 users](docs/images/benchmark-ops-platform.svg)
 
-**Booking gate on the booking flow** (500 users, connection pool of 10, payment mocked)
+**Booking gate on the booking flow** (500 users, connection pool of 10, one buyer per request, booking takes no payment;
+2026-11-29, median of three runs)
 
 | Scenario | Gate off | Gate on |
 |---|--:|--:|
-| Selling out, operations/s | 969 | 2,301 |
-| Selling out, median latency | 479 ms | 4.6 ms |
-| Plentiful stock, operations/s | 757 | 717 (no gain) |
+| Selling out, operations/s | 2,828 | 5,212 |
+| Selling out, median latency | 76 ms | 42 ms |
+| One seat everybody wants, operations/s | 3,510 | 8,599 |
+| Plentiful stock, operations/s | 1,036 | 1,019 (no gain) |
 
-**Cancelling unpaid orders:** 100 orders per transaction was 20 to 35 times faster than one per transaction.
+The direction is repeatable, the factor less so: trials with one run per cell the same day gave 2.4 and 2.9 times
+selling out.
 
-**Load test over HTTP, 4 CPUs, seats and standing tickets** (k6; one application instance and PostgreSQL limited to
-4 CPUs each, connection pool of 10; 70% reads, 30% bookings, half of them one numbered seat and half one standing
-ticket from a single zone counter; 600,000 seats seeded; 60 s per level; 2026-11-27, code as of commit `38315dc`; raw
-results in the [load test log](docs/load-test-log.md), runs 23 and 24). One figure per measurement:
+**Cancelling unpaid orders** (2026-11-18): 100 orders per transaction was 20 to 35 times faster than one per transaction.
 
-| Requests open at once | Requests/s | p95 ms, all requests | p95 ms, bookings only |
-|--:|--:|--:|--:|
-| 100 | 2,063 / 1,894 | 154 / 185 | 301 / 317 |
-| 150 | 2,233 / 2,009 / 2,170 / 2,230 | 216 / 253 / 225 / 213 | 350 / 465 / 372 / 391 |
-| 200 | 1,917 / 2,054 / 2,267 | 377 / 325 / 283 | 614 / 571 / 458 |
-| 250 | 1,984 / 1,980 | 386 / 390 | 699 / 692 |
-| 300 | 1,734 / 1,983 / 1,948 / 2,092 / 1,461 | 575 / 435 / 457 / 336 / 726 | 841 / 726 / 745 / 640 / 980 |
+**Load test over HTTP: the rush** (k6; one application instance and PostgreSQL limited to 4 CPUs each, connection pool
+of 10; 70% reads, among them maps of 1,000 seats; 30% bookings of 1 to 4 tickets under the real per-buyer limit, half of
+them contested seats, 5% sent twice; 200,000 old orders; 60 s per level; 2026-11-29, commit `5dc05fe`, three passes; raw
+results in the [load test log](docs/load-test-log.md), run 27). Lowest to highest over the passes:
 
-No request failed in any measured level (warm-up is not counted), and the stock counter and the seats matched the orders
-after every run. At 200 all three runs stayed under a p95 of 500 ms, one of them over 350 ms. At 300 two of five
-measurements went over 500 ms. An order holds one seat, and the seat map is not read.
+| Requests open at once | Measurements | Requests/s | p95 ms, all requests | p95 ms, bookings only |
+|--:|--:|--:|--:|--:|
+| 25 | 3 | 679 - 791 | 83 - 89 | 96 - 100 |
+| 50 | 3 | 686 - 719 | 197 - 203 | 249 - 261 |
+| **100** | 6 | **684 - 795** | **382 - 444** | 496 - 568 |
+| 150 | 3 | 689 - 810 | 576 - 676 | 748 - 948 |
+| 200 | 3 | 657 - 758 | 819 - 931 | 1,080 - 1,266 |
 
-**Load test over HTTP, 4 CPUs, standing tickets only** (same limits and mix, every booking one standing ticket from the
-same zone counter; three runs on 2026-11-26 at commit `bff74cf`, runs 17 and 18)
+Failed requests were 0.00% at every level, with no timeout and no wrong answer. After each pass the tickets taken and the
+seats held matched the orders and no buyer was above the limit (1.46 million requests in all, warm-up included). The
+application used its 4 CPUs at every level and the pool was all but full; PostgreSQL used less than half of its 4. At
+about 5 ms of application CPU per request, where the time goes has not been profiled.
 
-| Requests open at once | Requests/s, run 1 / 2 / 3 | p95 ms, all requests | p95 ms, bookings only |
-|--:|--:|--:|--:|
-| 50 | 1,492 / 1,787 / 1,417 | 103 / 79 / 111 | 239 / 128 / 273 |
-| 100 | 1,433 / 1,312 / 1,758 | 246 / 252 / 165 | 475 / 588 / 381 |
-| 150 | 1,802 / 1,452 / 1,452 | 245 / 331 / 343 | 476 / 753 / 711 |
-| 200 | 1,444 / 1,751 / 1,405 | 429 / 337 / 512 | 1,015 / 615 / 939 |
+**Sale day** (30 minutes, 300 visitors, then 3,000 waiting for the opening, 150 bidders, 2 CPUs, 351,607 requests, one
+run): p95 was **8.8 s in the minute the sale opened**, 1.7 s in the minute after, 5.9 s in the first minute after
+start-up and 8 to 72 ms in all others. 57 requests (0.016%) timed out, all in the first and the opening minute, and all
+16 data checks passed.
 
-No request failed in any measured level (warm-up is not counted), and the stock counter matched the orders after every
-run. At 200 open requests one run of three went over a p95 of 500 ms. The same level differs by up to about 35% between
-runs; the cause was not isolated. In a later comparison on the same data (run 23, two runs each, 100 and 150 open),
-standing tickets only gave 1,445 to 1,792 requests/s and the mix with seats 1,894 to 2,233; the likely reason, half as
-many bookings queuing on one counter row, was not isolated.
-
-**Connection pool and virtual threads** (4 CPUs, standing tickets only, two runs per setting; runs 20 and 21). A pool of
-30 gave 38 to 57% of the requests/s of a pool of 10 at 100 to 400 open requests. In the pool 30 runs every database
-statement over 1 s was the update of the one zone counter, so that row is the likely limit. Virtual threads made no
-difference to requests/s that the runs could show; at high concurrency reads were faster, bookings slower and memory
-use higher. Both settings stayed at their defaults.
-
-**Load test over HTTP, 2 CPUs** (k6; application and PostgreSQL limited to 2 CPUs each; commit `6dd5be7`)
-
-| Measure | Result |
-|---|---|
-| 90% reads, 10% bookings, held for 180 s | 600 requests/s, p95 11 ms (highest rate tried that passed) |
-| 70% reads, 30% bookings, highest rate | about 500 to 590 requests/s |
-| Requests open at once with p95 under 500 ms | about 75 |
-| Requests open at once without a failure | 3,200, each waiting about 6 s |
-| Breaking point | between 3,200 and 6,400 open requests |
-
-A just-started instance carries much less until the JVM has warmed up.
-
-**Sale day** (30 minutes, up to 1,000 shoppers and 150 bidders, 259,006 requests, one run): p95 was 7 to 24 ms in the
-waiting, rush and long-tail phases and 380 ms in the minute the sale opened. The 41 failed requests all came in the
-first minute after start-up, and all 15 data checks passed.
+**Earlier measurements** on lighter traffic and earlier code (up to about 2,000 requests/s, connection pool 10 against
+30, virtual threads, 2 CPUs) are in [`docs/benchmarks.md`](docs/benchmarks.md) and the
+[load test log](docs/load-test-log.md). They are not comparable with the figures above.
 
 ## Testing
 
@@ -462,6 +437,7 @@ make bench-gate                                   # booking gate on and off
 make bench-cancel                                 # transaction size when cancelling orders
 make load-test                                    # load test over HTTP with k6
 make sale-day                                     # 30 simulated minutes, then data checks
+make load-campaign                                # the published figures: rush x3, sale day, gate (about 100 min)
 ```
 
 ## Getting started
@@ -527,15 +503,16 @@ Known limits:
   last query, a day later, gets no usable answer stays pending.
 - An idempotency key is stored outside the business transaction: a crash between the two lets the same request run
   once more. A repeated booking then gets the order it already made, because the order keeps the key; a repeated bid is
-  refused by the price rule and a repeated payment request makes another attempt. The booking gate benchmark has not been
-  run again since a refused booking gained a read.
+  refused by the price rule and a repeated payment request makes another attempt.
 - This is not hexagonal architecture: entities are JPA entities and services call repositories directly. Module
   boundaries are a convention that no test enforces.
 - Only customers can register; organizer and admin accounts come from the seed or from SQL.
 - A cancelled event is cleaned up within seconds, not in the request. It is marked done 5 minutes later, which
   assumes no request that was running at the cancellation takes longer.
-- The load test and booking gate figures were measured before the per-user ticket limit added a lock and a count to
-  every booking. The booking gate benchmark shares 50 users among its threads, so it would now also measure that lock.
+- The minute a sale opens is slow: with 3,000 shoppers waiting, on 2 CPUs, p95 was 8.8 s and some requests timed out.
+  When the same crowd arrived within about 40 seconds in a short rehearsal, almost every request timed out and the
+  application had not recovered when the run ended; the cause was not verified
+  ([load test log](docs/load-test-log.md), run 26).
 - The sample data's paid orders have no payment, so cancelling a seeded event leaves them paid and logs an error on
   every run.
 - Reading an event counts its free seats with a query that PostgreSQL can plan as a scan of the whole seat table. With

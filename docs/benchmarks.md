@@ -350,8 +350,8 @@ the real flow in the next section). Decision and trade-offs: [ADR-0004](ADR/0004
 ## Booking gate on the real flow
 
 The strategy benchmark above times one SQL statement. This one times `BookingService.bookTicket` itself (validation,
-order insert, stock update, mock payment, ticket issue) on the whole application, PostgreSQL 17.11 and Redis in Docker, and
-compares the booking gate (`BookingGateway`) ON and OFF.
+the buyer's lock and ticket count, order insert, stock update; booking takes no payment) on the whole application,
+PostgreSQL 17.12 and Redis in Docker, and compares the booking gate (`BookingGateway`) ON and OFF.
 
 ```bash
 make bench-gate                        # gate on, then off; writes target/benchmark/booking-gate-{on,off}.md
@@ -364,42 +364,50 @@ or those seats are refused before any transaction is opened. No flag, an expired
 to PostgreSQL, whose conditional `UPDATE` still decides. A flag holds the quantity the database refused: that quantity and
 any larger one are refused, smaller ones still go through. Seat flags are keyed by zone and seat.
 
-Run of 2026-11-16: 500 simulated users on platform threads, **connection pool 10** (the application's default), 12 cores,
-JVM 21. Per scenario: 1 warm-up run (discarded) + 3 measured runs on a fresh zone; each row is the run with the median throughput.
+Run of 2026-11-29 on commit `5dc05fe`: 500 simulated users on platform threads, **connection pool 10** (the
+application's default), 12 cores, JVM 21, one buyer per request (so that requests do not queue on one buyer's lock). Per
+scenario: 1 warm-up run (discarded) + 3 measured runs on a fresh zone; each row is the run with the median throughput.
+The gate on and off are two separate runs of the test, one after the other.
 
-| scenario | gate | requests | sold | refused by DB | refused by gate | errors | false rejections | ops/s | p50 ms | p95 ms | p99 ms | run s |
-|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| ga-soldout-tail (capacity 50, 1-2 tickets each) | off | 5,000 | 33 | 4,967 | 0 | 0 | 0 | 969 | 479.01 | 1503.35 | 1990.09 | 5.16 |
-| ga-soldout-tail | **on** | 5,000 | 33 | 903 | 4,064 | 0 | 0 | **2,301** | 4.64 | 1113.30 | 1188.56 | 2.17 |
-| ga-plentiful (capacity 20,000) | off | 5,000 | 5,000 | 0 | 0 | 0 | 0 | 757 | 637.02 | 1335.69 | 1967.68 | 6.61 |
-| ga-plentiful | on | 5,000 | 5,000 | 0 | 0 | 0 | 0 | 717 | 674.51 | 1126.92 | 1422.19 | 6.97 |
-| seat-hot (1 seat, everybody wants it) | off | 3,000 | 1 | - | - | 0 | 0 | 2,027 | 235.50 | 711.36 | 951.67 | 1.48 |
-| seat-hot | **on** | 3,000 | 1 | - | - | 0 | 0 | **6,976** | 7.76 | 326.46 | 400.93 | 0.43 |
+| scenario | gate | requests | sold | refused by DB | refused by gate | refused (seat) | errors | false rejections | ops/s | p50 ms | p95 ms | p99 ms | run s |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ga-soldout-tail (capacity 50, 1-2 tickets each) | off | 5,000 | 33 | 4,967 | 0 | 0 | 0 | 0 | 2,828 | 76.47 | 640.92 | 1023.28 | 1.77 |
+| ga-soldout-tail | **on** | 5,000 | 36 | 746 | 4,218 | 0 | 0 | 0 | **5,212** | 41.81 | 411.46 | 544.30 | 0.96 |
+| ga-plentiful (capacity 20,000) | off | 5,000 | 5,000 | 0 | 0 | 0 | 0 | 0 | 1,036 | 482.70 | 987.41 | 1472.50 | 4.83 |
+| ga-plentiful | on | 5,000 | 5,000 | 0 | 0 | 0 | 0 | 0 | 1,019 | 483.08 | 540.62 | 558.06 | 4.91 |
+| seat-hot (1 seat, everybody wants it) | off | 3,000 | 1 | 0 | 0 | 2,999 | 0 | 0 | 3,510 | 102.12 | 408.03 | 604.56 | 0.85 |
+| seat-hot | **on** | 3,000 | 1 | 0 | 0 | 2,999 | 0 | 0 | **8,599** | 33.07 | 192.64 | 245.91 | 0.35 |
 
-("-": a seat refusal is the same `SEAT_UNAVAILABLE` from the gate or the database, so it is not split.)
+("refused (seat)": a seat refusal is the same `SEAT_UNAVAILABLE` from the gate or the database, so it is not split.)
 
-- **Correctness is unchanged.** Every run, gate on or off: tickets issued equal stock taken, orders equal sales, the hot seat
-  has exactly one ticket, no unexpected errors. **False rejections are 0**: a refused request counts as false when it would
-  have fitted in the stock left at the end (stock never returns in this benchmark, so that is exact).
-- **When most requests are refused the gate pays.** `ga-soldout-tail` is 2.4x faster (969 to 2,301 ops/s) and the median
-  latency drops from 479 ms to 4.6 ms: 4,064 of 4,967 refusals were answered without a connection, an order insert or a
-  rollback. `seat-hot` is 3.4x faster (2,027 to 6,976 ops/s).
-- **It does not help when stock is plentiful.** `ga-plentiful` is 717 vs 757 ops/s with the gate on: nothing is refused, so
-  the gate only adds one Redis read per request. The 5% difference is one median of three runs; read it as "no gain",
-  not as a measured cost.
-- **The first wave still reaches the database.** All 500 users start at the same instant, before any flag exists, so 903
-  refusals in `ga-soldout-tail` were still the database's and the p95/p99 stay above one second (but lower than without the
-  gate: 1.1 s vs 1.5 s at p95). A real sale ramps up more slowly, which would favour the gate.
+- **Correctness held.** Gate on or off, the test found no broken invariant (the quantity ordered equals the stock taken,
+  the hot seat is held by the one order that has it) and no unexpected error. **False rejections are 0**: a refused
+  request counts as false when it would have fitted in the stock left at the end (stock never returns in this benchmark,
+  so that is exact).
+- **When most requests are refused the gate pays.** `ga-soldout-tail` is 1.8x faster (2,828 to 5,212 ops/s) and the
+  median latency drops from 76 ms to 42 ms: 4,218 of 4,964 refusals came from the gate, without an order insert or a
+  rollback. `seat-hot` is 2.4x faster (3,510 to 8,599 ops/s).
+- **It does not help when stock is plentiful.** `ga-plentiful` is 1,019 vs 1,036 ops/s with the gate on: nothing is
+  refused, so the gate only adds one Redis read per request. The p95 differs a lot (541 vs 987 ms) although the gate
+  refuses nothing there; that difference is not explained, so do not read it as a gain.
+- **The first wave still reaches the database.** All 500 users start at the same instant, before any flag exists, so 746
+  refusals in `ga-soldout-tail` were still the database's. A real sale ramps up more slowly, which would favour the gate.
+- **The factors are not stable.** Trials with one measured run per cell earlier the same day, while the benchmark was
+  being repaired, gave 4,562 and 4,952 against 1,890 and 1,733 ops/s selling out (2.4x and 2.9x). In the same two
+  trials `ga-plentiful` with the gate on reached only 398 and 386 ops/s, with a p95 of about 5.05 s, against 1,136 and
+  1,022 with the gate off. The median of three above did not show it, but only the median run is kept. The cause was not
+  investigated.
+- **Earlier figures** (run of 2026-11-16: 969 to 2,301 ops/s and a median of 479 to 4.6 ms selling out) were measured
+  when booking also issued the tickets and had no limit per buyer. Do not compare them with these.
 
 **Caveats.**
 - The pool of 10 is a main reason for the gain: a refused request that skips the transaction does not wait for a connection.
   With a much larger pool the difference would shrink; it was not measured.
 - Redis runs on the same machine, so its round trip is close to free. A remote Redis would cost more per request.
-- Short cells: `seat-hot` lasted 0.43 s (on) and 1.48 s (off). The direction is clear, the factor is not.
-- **False rejections are 0 here only because nothing returns stock yet.** The cost of this design is that after seats or tickets
-  come back (hold expiry, a failed payment), a flag can still refuse for up to the TTL (3 s). The benchmark cannot show that
-  window; it has to be measured once the hold-expiry sweeper exists. The sweeper must clear the flags itself
-  (after the database commit), which shortens the window to nearly nothing.
+- Short cells: `seat-hot` lasted 0.35 s (on) and 0.85 s (off). The direction is clear, the factor is not.
+- **False rejections are 0 here only because nothing returns stock during a run.** The cost of this design is that after
+  seats or tickets come back (an order cancelled), a flag can still refuse for up to the TTL (3 s). The jobs that return
+  stock clear the flags after their commit, which shortens that window; the benchmark does not measure it.
 
 
 ## Cancelling unpaid orders: one transaction per order or per many
@@ -463,11 +471,83 @@ same zone (`bookTicket`, mock payment). "before" is the 2 s before the job start
 per transaction, so a single bad order does not hold back the others (a test covers it: without the retry, one order that
 cannot be cancelled made every batch containing it roll back, once a minute, for good).
 
+## Rush: a ticket sale harsher than real life
+
+The current load test of the whole application over HTTP (k6, `loadtest/rush.js`). The two sections after it are older
+and lighter scenarios on earlier code.
+
+```bash
+make load-test PROFILE=rush            # one pass, about 20 minutes
+make load-campaign                     # three passes, the sale day and the booking gate benchmark, about 100 minutes
+```
+
+**Setup.** Application 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU, connection pool 10, platform threads, k6 on
+the same laptop (i5-12450HX, 12 threads). Data: 200,000 customers, 200,000 old orders, a hall of 1,000,000 seats in blocks
+of 1,000, one hot standing zone. Tokens are signed beforehand, so login is not measured.
+
+**Traffic.** Every client sends its next request when the answer arrives, so the number of clients is the number of
+requests open.
+
+| share | what |
+|---|---|
+| 70% reads | event list (30% of reads), one event, half of the time the hot one (30%), the seat map of the block of 1,000 seats that is selling (30%), the buyer's own orders (10%) |
+| 30% bookings | buyers take turns, under the real limit of 4 tickets per buyer; 1 to 4 tickets an order (45/40/10/5%); half take neighbouring seats near the front of what is selling, so buyers collide, half standing tickets of one zone; 5% are sent twice with the same `Idempotency-Key` |
+
+A refusal the application is meant to give (seat taken, limit reached, sold out) is an answer; a wrong answer (such as a
+second order for a resent request) counts as failed.
+
+**Claim rule, set before the runs:** a number of open requests is claimed only if every measurement of it in all three
+passes has under 1% failed requests and a p95 under 500 ms over all requests.
+
+**Result** (2026-11-29, commit `5dc05fe`, three passes, each on a fresh stack warmed up for 5 to 6 runs, 60 s per level;
+[raw tables](load-test-log.md), run 27). Values per pass, 1 / 2 / 3; at 100 each pass measured twice:
+
+| requests open | req/s | p95 ms, all | p95 ms, bookings | p95 ms, reads | p95 ms, seat map |
+|--:|--:|--:|--:|--:|--:|
+| 25 | 781 / 679 / 791 | 84 / 89 / 83 | 96 / 100 / 96 | 62 / 68 / 60 | 72 / 77 / 72 |
+| 50 | 719 / 695 / 686 | 197 / 201 / 203 | 249 / 258 / 261 | 99 / 102 / 102 | 113 / 122 / 118 |
+| **100**, first | 770 / 684 / 707 | **398 / 444 / 434** | 512 / 568 / 562 | 193 / 206 / 203 | 213 / 240 / 236 |
+| **100**, again | 795 / 764 / 772 | **382 / 399 / 398** | 496 / 515 / 500 | 183 / 191 / 190 | 205 / 210 / 207 |
+| 150 | 699 / 689 / 810 | 653 / 676 / 576 | 916 / 948 / 748 | 302 / 314 / 272 | 336 / 350 / 302 |
+| 200 | 706 / 657 / 758 | 881 / 931 / 819 | 1,113 / 1,266 / 1,080 | 400 / 413 / 387 | 439 / 479 / 419 |
+
+- **100 requests open at once is the figure claimed**: p95 382 to 444 ms at 684 to 795 req/s in all six measurements.
+  Bookings alone were slower, 496 to 568 ms.
+- **The rate stays between about 650 and 810 req/s** from 25 open requests upward; more open requests only wait longer.
+- **Failed requests: 0.00% in every measured level** (the tables round to two decimals), no timeout and no wrong answer.
+  The raw summaries of the third pass show exactly 0; those of the first two were overwritten by the next pass. No
+  `ERROR` line in the application logs.
+- **Nothing was sold twice.** After each pass the tickets taken from the hot zone equalled those in orders (133,297 /
+  115,047 / 123,564), the seats held equalled the seats in orders (109,152 / 94,787 / 102,419, none held by another
+  order), and no buyer was above the limit. 1,461,871 requests answered in the three passes, warm-up included.
+- **Contention was real:** 15.0 to 16.2% of seat bookings found a seat already taken.
+- **What limits it:** the application used 351 to 404% of its 400% at every level. The pool was all but full (8.6 to 9.0
+  of 10 connections busy on average); at 100 open a request waited 62 to 71 ms for a connection. PostgreSQL used 162 to
+  195% of its 400%. Neither the CPU limit nor the pool size was changed, so which to raise first is not known.
+- **About 5 ms of application CPU per request** (4 CPUs at roughly 770 req/s). Where it goes was not profiled. The seat
+  map (about a fifth of all requests, each loading and returning 1,000 seats) is a suspect, not a finding.
+
+**Do not compare these with the earlier runs.** Three things differ at once: the traffic is heavier (seat maps, up to 4
+tickets, contested seats, resends, old orders), booking does more work (the per-buyer limit, the key kept on the order),
+and the laptop's clock was lower this day (means of 1.5 to 1.7 GHz per pass, against 1.8 to 2.5 GHz in runs 23 and 24).
+
+**For the application's CPU, the traffic weighs most.** A run at midday the same day, with the same application code and
+the earlier, lighter traffic, used 1.6 to 3.9 ms of application CPU per request over its 18 measured levels (1.6 to 2.1 ms
+at those that reached 1,256 to 1,719 req/s); the 18 levels of the rush used 4.6 to 5.7 ms, and run 24 used 1.6 to 2.0 ms.
+That midday run is not a result: a mistake of the load test kept the database busy (run 25), so it serves only for this
+comparison. It does not show the database's share, what the lower clock cost, or which part of the rush is expensive.
+Running both versions of the code on one day under one scenario would show the part of the code.
+
+**Caveats:** one laptop with k6 on it (k6 used under one core and at most 648 MB); the cause of the low clock was not
+found (while the application ran the CPU averaged only 42 to 44 °C); a closed model slows its own sending when answers
+are slow; the shares and quantities are assumed, not taken from real traffic; a booking reserves stock and does not pay.
+
 ## Load test through the API
 
 How many requests per second, and how many users at once, the whole application carries: real HTTP requests from k6
 against the application in Docker, with PostgreSQL and Redis. The raw record of every run, with the machine, times and
-conditions, is in [load-test-log.md](load-test-log.md).
+conditions, is in [load-test-log.md](load-test-log.md). **The results below are from 2026-11-25 on commit `6dd5be7`,
+before the per-user ticket limit and later changes, and were not run again.**
 
 ```bash
 make load-test                         # everything, about 45 minutes; needs Docker, k6, openssl, jq, curl
@@ -569,9 +649,12 @@ SEATED_SHARE=0.5 make load-test PROFILE=concurrency   # half of the bookings tak
 ```
 
 `SEATED_SHARE` seeds a hall of 600,000 seats in zones of 1,000 (`HOT_SEATS`) and gives every seat booking its own seat;
-`POOL`, `VIRTUAL_THREADS` and `JAVA_EXTRA` change the application. The later runs on 4 CPUs (seats, pool size, virtual
-threads) are in the [README](../README.md#measured-results) and the [load test log](load-test-log.md), runs 17 to 24; the
-results below are the earlier ones on 2 CPUs.
+`POOL`, `VIRTUAL_THREADS` and `JAVA_EXTRA` change the application. Bookings now come from customers taking turns (the
+runs below had one customer per client).
+
+**Measured on earlier code and not run again.** The later runs on 4 CPUs (seats, pool size, virtual threads; commits
+`bff74cf` to `38315dc`, 2026-11-26 and 27) are in the [load test log](load-test-log.md), runs 17 to 24; the results below
+are the earlier ones on 2 CPUs.
 
 70% reads and 30% bookings (one standing ticket, all in one zone). Every client sends its next request as soon as the
 answer arrives, so the number of clients is the number of requests open. Each stack is first warmed up at 50 open
@@ -615,18 +698,20 @@ not show what happens when requests keep arriving at a fixed rate beyond the lim
 
 ## Sale day: 30 minutes of people buying and bidding
 
-The load test above sends one kind of request at a fixed rate. This one lets simulated people behave like customers for
-half an hour (`loadtest/realistic.js`), on the same stack and limits, and then checks the data.
+The load tests above send requests as fast as answers come back. This one lets simulated people behave like customers
+for half an hour (`loadtest/realistic.js`), on 2 CPUs for the application and 2 for PostgreSQL, and then checks the data.
 
 ```bash
 make sale-day                                   # 30 minutes; MINUTES, BASE, PEAK, BIDDERS change the load
 MINUTES=3 BASE=20 PEAK=40 BIDDERS=15 make sale-day    # a short rehearsal
 ```
 
-- **Shoppers:** 300, rising to 1,000 within a minute when the sale of one hot concert (4,000 tickets) opens at minute 3,
-  back to 300 from minute 10. Each logs in with a password (later renews the token with the refresh cookie), browses,
-  and about half leave. The others pick seats or standing tickets and book; most pay, 15% walk away, 10% of payments are
-  declined and some of those are retried. Seconds of thinking between steps.
+- **Shoppers:** 300 everyday visitors. Between minute 1.5 and 5.7 a crowd grows to 3,000, logs in and waits on the page
+  of the hot concert (4,000 tickets); its sale opens at minute 6 and they go for it within 10 s. From minute 13 it is 300
+  again. Each logs in with a password (later renews the token with the refresh cookie) and browses; many visitors who did
+  not come for the opening leave. The others pick seats or standing tickets, 1 or 2, under the event's real limit, and
+  book; most pay, 15% walk away, 10% of payments are declined and some of those are retried. Seconds of thinking between
+  steps.
 - **Bidders:** 150 on 10 auctions that end one after another. They poll the auction and its leaderboard, bid up to a
   budget (more eagerly in the last minute) and pay what they win, except 30% who let the right pass to the next bidder.
 - **VNPAY** is played by the script: it signs each callback with a secret that exists only in this stack and calls the
@@ -634,36 +719,47 @@ MINUTES=3 BASE=20 PEAK=40 BIDDERS=15 make sale-day    # a short rehearsal
   simulated person comes from one address.
 - The application has just started: there is no warm-up.
 
-### Result (2026-11-25, commit `6dd5be7`, one run)
+### Result (2026-11-29, commit `5dc05fe`, one run)
 
-259,006 requests. CPU: 200% = both cores of the application busy.
+351,607 requests. CPU: 200% = both cores of the application busy.
 
 | phase | minutes | req/s | p95 ms | failed | app CPU |
 |---|--:|--:|--:|--:|--:|
-| just started, people arriving, all bidders at once at second 30 | 0 | 38 | 6,652 | 1.79% | 119% |
-| waiting for the sale | 1-2 | 97-105 | 15-18 | 0% | 49-86% |
-| the sale opens, 700 more people within a minute | 3 | 173 | 380 | 0% | 134% |
-| the rush | 4-9 | 209-231 | 12-24 | 0% | 51-103% |
-| the long tail | 11-27 | 101-200 | 7-14 | 0% | 27-50% |
+| just started, visitors arriving, bidders join at second 30 | 0 | 48 | 5,927 | 0.79% | 120% |
+| the crowd arrives and waits | 1-5 | 116-141 | 66-72 | 0% | 82-103% |
+| **the sale opens** | 6 | 342 | **8,752** | 0.17% | **202%** |
+| the queue drains | 7 | 467 | 1,653 | 0% | 152% |
+| the rush | 8-11 | 460-481 | 11 | 0% | 116-123% |
+| calming down and the long tail | 12-29 | 38-319 | 8-17 | 0% | 13-80% |
 
-- **The only failures were in the first minute:** 41 requests (39 logins, 1 booking, 1 payment start) timed out after
-  10 s, all within three seconds of each other, about 10 s after the 150 bidders logged in at the same instant on a
-  just-started JVM (BCrypt plus compilation on two cores). Nothing else answered with an unexpected status in the other
-  29 minutes. A real crowd does not arrive in one instant, but a restart shortly before a sale would hurt.
-- Over the whole run every endpoint except login had a p95 of 39 ms or less.
-- **Memory did not grow** (application 613-647 MB). 942 garbage collections took 5.4 s in total, the longest 41 ms. No
-  restart, no ERROR in the application log, no deadlock, no lock wait or statement over 1 s in the database log.
-- **What happened:** 7,562 bookings, 5,925 paid orders, 616 declined payments, 345 repeated callbacks answered "already
-  confirmed", 956 attempts at a seat somebody else got first, 1,173 orders cancelled by the job after nobody paid.
-  2,017 bids accepted, 505 outbid, 35 too late. All 10 auctions closed: 5 were paid; 2 unpaid offers expired and passed
-  to the next bidder.
-- **All 15 data checks found nothing**, among them: no seat with two tickets, every standing counter equal to its orders
-  and auctions, every paid order with its tickets and exactly one successful payment, no bid below the previous one plus
-  the increment, no stored callback left unprocessed.
-- **The limit was not reached.** The peak was 231 req/s, with CPU to spare after the opening minute.
+- **The opening minute is the weak point.** The application used both its cores and the 95th request in a hundred took
+  8.8 s. Over the whole run booking had a median of 14 ms and a p95 of 8.6 s, payment starts 10 ms and 7.9 s, the seat
+  map 8 ms and 7.9 s.
+- **57 requests failed (0.016%), all timeouts after 10 s:** 23 in the first minute (22 logins, 1 event page) and 34 in
+  the opening minute (25 bookings, 5 payment starts, 4 event pages). Nothing else answered with an unexpected status.
+- **All 16 data checks found nothing**, among them: no seat with two tickets, every standing counter equal to its orders
+  and auctions, every paid order with its tickets and exactly one successful payment, no buyer above the ticket limit, no
+  bid below the previous one plus the increment, no stored callback left unprocessed.
+- No restart, no `ERROR` in the application log, no deadlock, no lock wait or statement over 1 s in the database log.
+  Application memory rose to about 940 MB in the rush and ended at 739 MB. 667 garbage collections took 5.2 s in total,
+  the longest 94 ms.
+- **What happened:** 12,043 bookings, 9,309 successful payments by shoppers, 1,002 declined payments, 508 repeated
+  callbacks answered "already confirmed", 3,167 attempts at a seat somebody else got first, 19,213 "sold out" answers,
+  691 refusals by the ticket limit, 1,293 tries before the sale was open, 2,156 orders cancelled. 2,015 bids accepted,
+  491 outbid. Of 10 auctions, 8 were settled and 2 still awaited payment at the end.
 - **A limit to watch in production:** the IPN route allows 20 callbacks per second per address (burst 100), raised here.
-  VNPAY calls from few addresses, and this run already reached roughly 11-13 callbacks per second in the rush.
+  VNPAY calls from few addresses. In minute 7 this run paid about 1,600 orders, so at least 27 callbacks per second.
+- **A faster crowd breaks it.** A 5-minute rehearsal the same day squeezed the same 3,000 visitors into about 40
+  seconds: almost every request timed out from the first minute (20,529 login attempts, 98.65% failed) and the
+  application had not recovered when the run ended. The likely cause, password hashing on 2 cores plus clients that try
+  again, was not verified ([load test log](load-test-log.md), run 26).
 
-**Caveats:** one run on one laptop with k6 next to the application; the behaviour (think times, shares who buy, walk away
-or pay) is assumed, not taken from real traffic; once the hot concert sold out, most later traffic was browsing, other
-events and auctions.
+**Caveats:** one run on one laptop with k6 next to the application, with a low CPU clock (mean 1.2 GHz); the behaviour
+(think times, shares who buy, walk away or pay) is assumed, not taken from real traffic; once the hot concert sold out,
+most later traffic was browsing, other events and auctions.
+
+### Earlier result (2026-11-25, commit `6dd5be7`)
+
+A gentler scenario (1,000 shoppers instead of 3,000, rising within a minute, no limit per buyer): 259,006 requests, p95
+380 ms in the opening minute, 41 timeouts, all in the first minute, 15 of 15 data checks clean. Its raw report is run 9
+in the [load test log](load-test-log.md). Not comparable with the result above.
