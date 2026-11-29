@@ -8,6 +8,7 @@
 //            concurrency : CONCURRENCY clients that send the next request as soon as the answer arrives, so that many
 //                    requests are open at any moment; arriving over RAMP seconds like the users
 //   BASE_URL, TOKENS (file made by tokens.sh), SUMMARY (where the result of this run is written)
+//   BUYER_BASE (orders made so far): every booking comes from the next customer in turn, so that nobody piles up orders
 import http from 'k6/http';
 import { sleep } from 'k6';
 import exec from 'k6/execution';
@@ -25,6 +26,7 @@ const CONCURRENCY = Number(__ENV.CONCURRENCY || 10);
 const BOOK_SHARE = Number(__ENV.BOOK_SHARE || 0.1);
 const SEATED_SHARE = Number(__ENV.SEATED_SHARE || 0);
 const SEAT_BASE = Number(__ENV.SEAT_BASE || 0);
+const BUYER_BASE = Number(__ENV.BUYER_BASE || 0);
 // arrive gradually, then hold: both closed modes
 const CLOSED = MODE === 'users' || MODE === 'concurrency';
 const CLIENTS = MODE === 'concurrency' ? CONCURRENCY : USERS;
@@ -122,8 +124,18 @@ function order(token, stock, what) {
     note(http.post(`${BASE_URL}/api/v1/orders`, JSON.stringify(what), sent), sent);
 }
 
-// every virtual user has its own copy of this
+// every virtual user has its own copy of these
 let seatsAsked = 0;
+let bookingsMade = 0;
+
+/**
+ * The customer of the next booking. With one customer per client, a few of them collected thousands of orders each, which
+ * no real customer can (the ticket limit), and the query that enforces the limit read the whole order_items table.
+ */
+function nextBuyer() {
+    const turn = CLOSED ? bookingsMade++ * CLIENTS + exec.vu.idInTest - 1 : exec.scenario.iterationInTest;
+    return tokens[(BUYER_BASE + turn) % tokens.length];
+}
 
 /** A seat nobody else asks for: user v of n takes seats v, v + n, v + 2n, ... after SEAT_BASE. */
 function nextSeat() {
@@ -135,7 +147,8 @@ function nextSeat() {
  * One numbered seat of the hall, or one standing ticket in the hot zone. Every standing booking updates the same
  * counter row; seat bookings update different rows.
  */
-function book(token) {
+function book() {
+    const token = nextBuyer();
     if (Math.random() < SEATED_SHARE) {
         const seat = nextSeat();
         order(token, 'seat',
@@ -150,7 +163,7 @@ export default function () {
     const token = tokens[who % tokens.length];
 
     if (PROFILE === 'book' || (PROFILE === 'mixed' && Math.random() < BOOK_SHARE)) {
-        book(token);
+        book();
     } else {
         read(token);
     }

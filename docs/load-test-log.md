@@ -2243,3 +2243,1380 @@ Round 1 ended 09:04:15.
   measurement. The cause of the stalls was not isolated.
 - 888,510 bookings in the three runs (444,689 of them seats). Stock and seats matched the orders after each run, and no
   seat was in two live orders. No `ERROR` line, deadlock or connection timeout in the logs.
+
+## 2026-11-29
+
+### Run 25: first campaign, stopped: it measured a mistake of the load test
+
+- **When:** 12:46 to 13:48, on mains power, platform profile `balanced-performance`; stopped during the fourth of six runs
+- **Command:** `loadtest/run.sh concurrency` with 4 CPUs each, mixed and standing-only bookings in turn, from a script
+  outside the repository
+- **Code:** commit `6f08751`, one test file uncommitted
+
+**Do not use these figures.** The script gave every k6 client one customer, and the seed raised the ticket limit, so each
+customer collected thousands of orders. The count of a buyer's tickets then read `order_items` from start to end: the
+database statistics showed 69,744 such scans and 2,436,153,296 rows read, and one count for a buyer with 1,373 orders took
+93.9 ms (`EXPLAIN ANALYZE`). A real buyer is held to the event's limit and cannot get there. Since commit `336a029` every
+booking comes from the next customer in turn. Logs and database statistics were also read while the standing-only runs
+went on.
+
+CPU clock (mean of all cores, sampled every 15 s): mixed-1 1,455 MHz (64% of samples under 1.2 GHz), standing-1 1,616
+(52%), standing-2 1,468 (67%), mixed-2 1,426 (72%).
+
+#### mixed-1
+
+- Commit 6f08751 with uncommitted changes in src or pom.xml
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 100 150 200 300; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Bookings: 50% take one numbered seat, 50% one standing ticket; a hall of 600000 seats is seeded
+
+##### Round 1, started 12:46:59
+
+Warm-up, not counted: 6 runs at 50 requests at once, req/s 180 396 1396 740 603 463.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 100 | 911 | 109 | 394 | 561 | 147 | 519 | 0% | 0 | 99 | good |
+| ladder | 150 | 1280 | 117 | 414 | 599 | 153 | 554 | 0% | 0 | 149 | good |
+| ladder | 200 | 1287 | 155 | 548 | 772 | 200 | 713 | 0% | 0 | 199 | slow |
+| ladder | 300 | 1719 | 174 | 472 | 690 | 226 | 639 | 0% | 0 | 299 | good |
+| between | 175 | 634 | 275 | 965 | 1264 | 372 | 1190 | 0% | 0 | 175 | slow |
+| confirm | 150 | 610 | 244 | 915 | 1215 | 320 | 1158 | 0% | 0 | 149 | slow |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 100 | 100 | 10 | 90 | 6.4 | 60.5 | 9.1 | 232% | 394% | 15% | - | 90% | 107 MB |
+| ladder | 150 | 150 | 10 | 140 | 4.5 | 69.1 | 8.9 | 264% | 382% | 16% | - | 99% | 131 MB |
+| ladder | 200 | 200 | 10 | 190 | 4.5 | 93.6 | 8.7 | 274% | 386% | 16% | - | 101% | 147 MB |
+| ladder | 300 | 200 | 10 | 191 | 3.3 | 70.9 | 8.4 | 279% | 360% | 16% | - | 110% | 189 MB |
+| between | 175 | 175 | 10 | 166 | 9.6 | 165.2 | 9.1 | 197% | 385% | 13% | - | 78% | 129 MB |
+| confirm | 150 | 150 | 10 | 141 | 9.9 | 143.7 | 9.2 | 175% | 374% | 12% | - | 69% | 121 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 100 | 8285 | 519 | 8163 | 519 |
+| ladder | 150 | 11494 | 551 | 11586 | 556 |
+| ladder | 200 | 11675 | 715 | 11738 | 710 |
+| ladder | 300 | 15422 | 635 | 15260 | 645 |
+| between | 175 | 5727 | 1198 | 5762 | 1180 |
+| confirm | 150 | 5473 | 1165 | 5519 | 1149 |
+
+Stock check: 99562 tickets taken from the hot zone, 99562 in orders.
+Scans of the whole seat table since the database was created: 9.
+Seat check: 99721 seats of the hall held, 99721 in orders, 0 not held by their order; seats used up to number 129274 of 600000.
+
+Requests answered by each instance since it started: 662865.
+
+**Highest rate without breaking: 1719 req/s**, with 300 requests open, p95 472 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 150** (held for 60s: no).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 13:02:37.
+
+#### standing-1
+
+- Commit 6f08751 with uncommitted changes in src or pom.xml
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 50 100 150 200; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Bookings: 0% take one numbered seat, 100% one standing ticket; a hall of 600000 seats is seeded
+
+##### Round 1, started 13:04:12
+
+Warm-up, not counted: 6 runs at 50 requests at once, req/s 201 1149 1204 575 469 507.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 50 | 386 | 129 | 469 | 590 | 164 | 566 | 0% | 0 | 50 | good |
+| ladder | 100 | 707 | 141 | 524 | 728 | 191 | 684 | 0% | 0 | 99 | slow |
+| ladder | 150 | 1280 | 117 | 426 | 652 | 145 | 606 | 0% | 0 | 150 | good |
+| ladder | 200 | 1387 | 144 | 517 | 862 | 177 | 794 | 0% | 0 | 199 | slow |
+| between | 75 | 353 | 212 | 705 | 897 | 256 | 864 | 0% | 0 | 75 | slow |
+| confirm | 50 | 241 | 206 | 686 | 831 | 206 | 796 | 0% | 0 | 50 | slow |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 50 | 50 | 10 | 41 | 15.9 | 62.6 | 9.6 | 140% | 403% | 11% | - | 56% | 81 MB |
+| ladder | 100 | 100 | 10 | 90 | 8.5 | 78.8 | 9.0 | 195% | 383% | 14% | - | 81% | 105 MB |
+| ladder | 150 | 150 | 10 | 140 | 4.6 | 69.8 | 8.9 | 245% | 365% | 15% | - | 91% | 130 MB |
+| ladder | 200 | 200 | 10 | 191 | 4.2 | 87.6 | 8.9 | 241% | 362% | 15% | - | 91% | 153 MB |
+| between | 75 | 75 | 10 | 66 | 17.5 | 114.7 | 9.5 | 123% | 404% | 9% | - | 52% | 89 MB |
+| confirm | 50 | 50 | 10 | 41 | 25.8 | 102.7 | 9.8 | 95% | 400% | 7% | - | 38% | 80 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 50 | 0 | 0 | 6995 | 566 |
+| ladder | 100 | 0 | 0 | 12817 | 684 |
+| ladder | 150 | 0 | 0 | 23125 | 606 |
+| ladder | 200 | 0 | 0 | 24912 | 794 |
+| between | 75 | 0 | 0 | 6398 | 864 |
+| confirm | 50 | 0 | 0 | 4417 | 796 |
+
+Stock check: 166706 tickets taken from the hot zone, 166706 in orders.
+Scans of the whole seat table since the database was created: 12.
+Seat check: 0 seats of the hall held, 0 in orders, 0 not held by their order; seats used up to number 0 of 600000.
+
+Requests answered by each instance since it started: 554198.
+
+**Highest rate without breaking: 1387 req/s**, with 200 requests open, p95 517 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 50** (held for 60s: no).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 13:19:43.
+
+#### standing-2
+
+- Commit 6f08751 with uncommitted changes in src or pom.xml
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 50 100 150 200; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Bookings: 0% take one numbered seat, 100% one standing ticket; a hall of 600000 seats is seeded
+
+##### Round 1, started 13:21:17
+
+Warm-up, not counted: 6 runs at 50 requests at once, req/s 196 438 1433 721 575 511.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 50 | 419 | 118 | 398 | 499 | 144 | 485 | 0% | 0 | 50 | good |
+| ladder | 100 | 798 | 125 | 462 | 626 | 166 | 586 | 0% | 0 | 100 | good |
+| ladder | 150 | 1256 | 119 | 445 | 690 | 160 | 630 | 0% | 0 | 150 | good |
+| ladder | 200 | 1378 | 145 | 530 | 805 | 177 | 757 | 0% | 0 | 199 | slow |
+| between | 175 | 771 | 226 | 812 | 1084 | 296 | 1017 | 0% | 0 | 174 | slow |
+| confirm | 150 | 533 | 280 | 972 | 1269 | 355 | 1190 | 0% | 0 | 149 | slow |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 50 | 50 | 10 | 41 | 14.7 | 58.2 | 9.4 | 142% | 401% | 10% | - | 61% | 81 MB |
+| ladder | 100 | 100 | 10 | 91 | 7.6 | 70.8 | 9.2 | 200% | 371% | 13% | - | 82% | 105 MB |
+| ladder | 150 | 150 | 10 | 140 | 4.6 | 70.3 | 8.8 | 238% | 395% | 15% | - | 95% | 130 MB |
+| ladder | 200 | 200 | 10 | 191 | 4.2 | 88.8 | 8.9 | 248% | 366% | 15% | - | 94% | 155 MB |
+| between | 175 | 175 | 10 | 165 | 8.0 | 138.0 | 9.2 | 208% | 395% | 14% | - | 84% | 134 MB |
+| confirm | 150 | 150 | 10 | 141 | 11.2 | 162.9 | 9.2 | 166% | 371% | 12% | - | 69% | 119 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 50 | 0 | 0 | 7497 | 485 |
+| ladder | 100 | 0 | 0 | 14383 | 586 |
+| ladder | 150 | 0 | 0 | 22622 | 630 |
+| ladder | 200 | 0 | 0 | 24730 | 757 |
+| between | 175 | 0 | 0 | 13971 | 1017 |
+| confirm | 150 | 0 | 0 | 9801 | 1190 |
+
+Stock check: 177591 tickets taken from the hot zone, 177591 in orders.
+Scans of the whole seat table since the database was created: 12.
+Seat check: 0 seats of the hall held, 0 in orders, 0 not held by their order; seats used up to number 0 of 600000.
+
+Requests answered by each instance since it started: 590685.
+
+**Highest rate without breaking: 1378 req/s**, with 200 requests open, p95 530 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 150** (held for 60s: no).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 13:36:49.
+
+#### mixed-2 (stopped)
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 100 | 858 | 116 | 415 | 577 | 155 | 542 | 0% | 0 | 99 | good |
+| ladder | 150 | 1209 | 124 | 445 | 675 | 169 | 608 | 0% | 0 | 149 | good |
+
+### Run 26: rehearsals of the new scripts
+
+- **When:** 12:25 to 14:43, between and after run 25
+- **Code:** commit `6f08751`, the later ones with the scripts of `903e280` and `336a029` still uncommitted. The scripts
+  changed between these runs, so their figures are not results.
+
+| time | run | outcome |
+|---|---|---|
+| 12:25 | smoke | passed |
+| 12:39 | sale day, 3 minutes, 20 to 40 shoppers | passed, no unexpected answer |
+| 13:56 | rush, one 30 s level of 50 on a small seed | ran; 204 requests/s, p95 656 ms |
+| 14:00 | sale day, 4 minutes, 30 to 300 shoppers | passed, 16 checks clean, no unexpected answer |
+| 14:06 | rush, 4 CPUs, 30 s levels | ran, table below |
+| 14:16 | sale day squeezed into 5 minutes with the full 3,000 shoppers | **the application collapsed**, tables below |
+| 14:23 | sale day at the real pace, stopped on purpose after 9 minutes | table below |
+| 14:41 | smoke on the scripts as committed | passed |
+
+#### Rush rehearsal, 14:06
+
+- Commit 6f08751 with uncommitted changes in src or pom.xml
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 25 100; 30s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 14:10:57
+
+Warm-up, not counted: 2 runs at 50 requests at once, req/s 127 220.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 25 | 310 | 79 | 183 | 210 | 112 | 202 | 0% | 0 | 25 | good |
+| ladder | 100 | 465 | 212 | 644 | 898 | 308 | 839 | 0% | 0 | 99 | slow |
+| between | 62 | 639 | 96 | 284 | 387 | 141 | 365 | 0% | 0 | 61 | good |
+| confirm | 62 | 657 | 93 | 274 | 366 | 135 | 342 | 0% | 0 | 61 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 25 | 10 | 10 | 17.0 | 13.6 | 8.7 | 360% | 103% | 9% | - | 51% | 603 MB |
+| ladder | 100 | 100 | 10 | 88 | 11.1 | 102.2 | 8.8 | 365% | 146% | 11% | - | 69% | 632 MB |
+| between | 62 | 61 | 10 | 48 | 8.1 | 41.4 | 8.8 | 393% | 177% | 16% | - | 84% | 610 MB |
+| confirm | 62 | 62 | 10 | 51 | 8.0 | 40.3 | 9.0 | 403% | 186% | 15% | - | 86% | 612 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 25 | 1458 | 208 | 1449 | 195 |
+| ladder | 100 | 2193 | 862 | 2171 | 812 |
+| between | 62 | 2965 | 372 | 2914 | 360 |
+| confirm | 62 | 2028 | 343 | 2027 | 339 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 163 | 15.4% | 0.2% | 135 | 125 | 0 |
+| ladder | 100 | 352 | 16.3% | 0.6% | 216 | 197 | 0 |
+| between | 62 | 170 | 15.4% | 0.4% | 267 | 251 | 0 |
+| confirm | 62 | 161 | 15.5% | 0.3% | 187 | 173 | 0 |
+
+Customers: 22133 made orders in this stack, at most 2 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 22645 tickets taken from the hot zone, 22645 in orders.
+Scans of the whole seat table since the database was created: 12.
+Seat check: 18710 seats of the hall held, 18710 in orders, 0 not held by their order; seats used up to number 88215 of 1000000.
+
+Requests answered by each instance since it started: 88970.
+
+**Highest rate without breaking: 657 req/s**, with 62 requests open, p95 274 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 62** (held for 20s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 14:16:10.
+
+#### Sale day squeezed into 5 minutes, 14:16
+
+300 visitors in the first 12 s, the crowd of 3,000 between second 15 and 57, the sale open at minute 1. The likely cause, password hashing on 2 cores plus simulated people who try again, was not verified. The data checks found nothing.
+
+| minute | req/s | p95 ms | failed | app CPU | app MB | db CPU | lock waits (max) | orders paid | pending | cancelled |
+|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| 0 | 125 | 10001 | 92.55% | 197% | 710 | 3% | 0 | 0 | 2 | 0 |
+| 1 | 208 | 10001 | 100% | 196% | 865 | 5% | 0 | 0 | 18 | 0 |
+| 2 | 51 | 10000 | 100% | 198% | 867 | 2% | 0 | 0 | 20 | 0 |
+| 3 | 34 | 10001 | 100% | 194% | 866 | 4% | 0 | 0 | 20 | 0 |
+| 4 | 32 | 10001 | 100% | 194% | 876 | 3% | 0 | 0 | 20 | 0 |
+| 5 | 1 | 10001 | 100% | 197% | 878 | 5% | 0 | 0 | 20 | 0 |
+
+| endpoint | requests | p50 ms | p95 ms | p99 ms | max ms | failed |
+|---|--:|--:|--:|--:|--:|--:|
+| auctions | 180 | 5432 | 10001 | 10001 | 10003 | 94.44% |
+| book | 24 | 10001 | 10001 | 10003 | 10004 | 100% |
+| event-detail | 2952 | 5931 | 10001 | 10001 | 10005 | 96.85% |
+| event-list | 2946 | 5949 | 10001 | 10001 | 10007 | 94.2% |
+| login | 20529 | 6957 | 10001 | 10002 | 10013 | 98.65% |
+| orders | 165 | 7972 | 10001 | 10001 | 10002 | 100% |
+| refresh | 149 | 6948 | 10001 | 10001 | 10002 | 100% |
+| seat-map | 26 | 10000 | 10001 | 10001 | 10001 | 65.38% |
+
+Total: 26971 requests, 83 req/s on average.
+
+#### Sale day at the real pace, first 9 minutes, 14:23
+
+Stopped on purpose once the opening had passed; the data checks found nothing.
+
+| minute | req/s | p95 ms | failed | app CPU | app MB | db CPU | lock waits (max) | orders paid | pending | cancelled |
+|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| 0 | 47 | 6708 | 1.35% | 112% | 617 | 6% | 0 | 10 | 26 | 0 |
+| 1 | 116 | 69 | 0% | 101% | 627 | 11% | 0 | 70 | 67 | 0 |
+| 2 | 128 | 72 | 0% | 102% | 630 | 11% | 0 | 179 | 95 | 0 |
+| 3 | 128 | 72 | 0% | 101% | 631 | 10% | 0 | 272 | 105 | 0 |
+| 4 | 128 | 72 | 0% | 97% | 629 | 9% | 0 | 356 | 127 | 0 |
+| 5 | 144 | 66 | 0% | 84% | 629 | 12% | 0 | 437 | 155 | 0 |
+| 6 | 339 | 8737 | 0.22% | 194% | 1136 | 92% | 0 | 1042 | 1736 | 0 |
+| 7 | 480 | 1574 | 0% | 159% | 1134 | 74% | 0 | 2776 | 1220 | 0 |
+| 8 | 472 | 12 | 0% | 117% | 1135 | 56% | 0 | 3607 | 1476 | 0 |
+| 9 | 84 | 11 | 0% | 114% | 1136 | 50% | 0 | 3896 | 1555 | 0 |
+
+| endpoint | requests | p50 ms | p95 ms | p99 ms | max ms | failed |
+|---|--:|--:|--:|--:|--:|--:|
+| auctions | 1172 | 5 | 4443 | 7634 | 8803 | 0% |
+| auction | 21745 | 3 | 1376 | 6006 | 9124 | 0% |
+| bid-history | 3253 | 3 | 1089 | 6541 | 8501 | 0% |
+| bid | 1599 | 9 | 554 | 5180 | 9326 | 0% |
+| book | 9425 | 1089 | 8994 | 9664 | 10005 | 0.32% |
+| event-detail | 24897 | 4 | 4566 | 7056 | 10004 | 0.02% |
+| event-list | 20004 | 3 | 2263 | 5451 | 8540 | 0% |
+| ipn | 4530 | 14 | 5032 | 6880 | 8976 | 0% |
+| leaderboard | 7637 | 3 | 1688 | 6348 | 9036 | 0% |
+| login | 3187 | 74 | 3508 | 9975 | 10002 | 1.13% |
+| orders | 1027 | 2 | 77 | 2047 | 7572 | 0% |
+| order | 4302 | 4 | 3687 | 5020 | 8758 | 0% |
+| pay | 4664 | 14 | 8700 | 9454 | 10004 | 0.26% |
+| refresh | 2383 | 8 | 6650 | 8160 | 8778 | 0% |
+| return | 4312 | 4 | 3946 | 5491 | 8522 | 0% |
+| seat-map | 5867 | 1815 | 8203 | 8646 | 9616 | 0% |
+| tickets | 3894 | 4 | 3496 | 4001 | 8496 | 0% |
+
+Total: 123898 requests, 225 req/s on average.
+
+### Run 27: the rush, three passes
+
+- **When:** 14:43 to 15:43, on mains power; platform profile `balanced-performance`, energy preference
+  `balance_performance`; the IDE and the web browser closed
+- **Command:** `make load-campaign` (`loadtest/campaign.sh`), each pass
+  `APP_CPUS=4 DB_CPUS=4 ROUNDS=1 LEVELS="25 50 100 200" LEVEL_SECONDS=60 CONFIRM=60 WARM_MIN=5 WARM_MAX=6 loadtest/run.sh rush`
+- **Code:** commit `5dc05fe`, nothing uncommitted
+- **Claim rule, set before the runs:** a level of open requests is claimed only if every measurement of it in all three
+  passes has under 1% failed requests (a wrong answer counts) and a p95 under 500 ms over all requests
+
+**CPU clock** (mean of all cores, sampled every 15 s):
+
+| pass | mean MHz, whole pass | samples under 1.2 GHz | mean MHz while the application ran | samples under 1.2 GHz | mean °C while it ran | highest °C, whole pass |
+|---|--:|--:|--:|--:|--:|--:|
+| rush-1 | 1626 | 61% | 1237 | 74% | 43 | 90 |
+| rush-2 | 1531 | 66% | 1123 | 79% | 42 | 89 |
+| rush-3 | 1699 | 58% | 1345 | 68% | 44 | 89 |
+
+#### rush-1
+
+- Commit 5dc05fe
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 25 50 100 200; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 14:47:43
+
+Warm-up, not counted: 6 runs at 50 requests at once, req/s 166 313 536 791 667 725.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 25 | 781 | 31 | 84 | 99 | 62 | 96 | 0% | 0 | 24 | good |
+| ladder | 50 | 719 | 69 | 197 | 268 | 99 | 249 | 0% | 0 | 49 | good |
+| ladder | 100 | 770 | 129 | 398 | 560 | 193 | 512 | 0% | 0 | 99 | good |
+| ladder | 200 | 706 | 281 | 881 | 1199 | 400 | 1113 | 0% | 0 | 199 | slow |
+| between | 150 | 699 | 213 | 653 | 1145 | 302 | 916 | 0% | 0 | 149 | slow |
+| confirm | 100 | 795 | 125 | 382 | 533 | 183 | 496 | 0% | 0 | 99 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 25 | 10 | 14 | 6.5 | 6.6 | 8.7 | 377% | 191% | 15% | - | 87% | 599 MB |
+| ladder | 50 | 50 | 10 | 40 | 7.2 | 26.9 | 8.9 | 400% | 195% | 15% | - | 88% | 615 MB |
+| ladder | 100 | 100 | 10 | 90 | 6.7 | 63.3 | 8.9 | 397% | 190% | 15% | - | 89% | 635 MB |
+| ladder | 200 | 200 | 10 | 187 | 7.3 | 150.3 | 8.8 | 391% | 179% | 15% | - | 90% | 635 MB |
+| between | 150 | 150 | 10 | 141 | 7.5 | 112.0 | 8.9 | 351% | 164% | 13% | - | 83% | 648 MB |
+| confirm | 100 | 100 | 10 | 90 | 6.5 | 61.5 | 8.8 | 367% | 177% | 15% | - | 88% | 622 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 25 | 7337 | 97 | 7298 | 94 |
+| ladder | 50 | 6689 | 252 | 6630 | 244 |
+| ladder | 100 | 7066 | 527 | 7136 | 501 |
+| ladder | 200 | 6590 | 1139 | 6500 | 1096 |
+| between | 150 | 6500 | 932 | 6478 | 903 |
+| confirm | 100 | 7488 | 503 | 7455 | 487 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 72 | 15.8% | 0.3% | 714 | 660 | 0 |
+| ladder | 50 | 113 | 15.1% | 0.9% | 636 | 582 | 0 |
+| ladder | 100 | 213 | 16.1% | 0.5% | 691 | 635 | 0 |
+| ladder | 200 | 439 | 15.5% | 0.6% | 583 | 536 | 0 |
+| between | 150 | 336 | 15.6% | 0.5% | 619 | 554 | 0 |
+| confirm | 100 | 205 | 15.7% | 0.5% | 687 | 628 | 0 |
+
+Customers: 130990 made orders in this stack, at most 3 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 133297 tickets taken from the hot zone, 133297 in orders.
+Scans of the whole seat table since the database was created: 13.
+Seat check: 109152 seats of the hall held, 109152 in orders, 0 not held by their order; seats used up to number 516477 of 1000000.
+
+Requests answered by each instance since it started: 523027.
+
+**Highest rate without breaking: 795 req/s**, with 100 requests open, p95 382 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 100** (held for 60s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 15:03:33.
+
+#### rush-2
+
+- Commit 5dc05fe
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 25 50 100 200; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 15:08:47
+
+Warm-up, not counted: 5 runs at 50 requests at once, req/s 160 287 493 708 770.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 25 | 679 | 36 | 89 | 104 | 68 | 100 | 0% | 0 | 24 | good |
+| ladder | 50 | 695 | 71 | 201 | 278 | 102 | 258 | 0% | 0 | 49 | good |
+| ladder | 100 | 684 | 145 | 444 | 602 | 206 | 568 | 0% | 0 | 99 | good |
+| ladder | 200 | 657 | 303 | 931 | 1539 | 413 | 1266 | 0% | 0 | 199 | slow |
+| between | 150 | 689 | 216 | 676 | 1139 | 314 | 948 | 0% | 0 | 149 | slow |
+| confirm | 100 | 764 | 130 | 399 | 566 | 191 | 515 | 0% | 0 | 99 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 25 | 10 | 13 | 7.7 | 7.1 | 8.6 | 381% | 176% | 14% | - | 86% | 602 MB |
+| ladder | 50 | 50 | 10 | 36 | 7.4 | 27.8 | 8.8 | 384% | 188% | 14% | - | 87% | 613 MB |
+| ladder | 100 | 100 | 10 | 88 | 7.6 | 70.8 | 8.8 | 383% | 178% | 14% | - | 87% | 623 MB |
+| ladder | 200 | 200 | 10 | 191 | 7.9 | 162.6 | 8.8 | 351% | 171% | 13% | - | 82% | 637 MB |
+| between | 150 | 150 | 10 | 140 | 7.7 | 114.2 | 9.0 | 353% | 162% | 13% | - | 82% | 644 MB |
+| confirm | 100 | 100 | 10 | 90 | 6.8 | 64.2 | 9.0 | 387% | 187% | 15% | - | 88% | 621 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 25 | 6131 | 102 | 6342 | 99 |
+| ladder | 50 | 6515 | 266 | 6386 | 251 |
+| ladder | 100 | 6316 | 578 | 6379 | 557 |
+| ladder | 200 | 6204 | 1286 | 6078 | 1237 |
+| between | 150 | 6309 | 957 | 6375 | 938 |
+| confirm | 100 | 7218 | 525 | 7127 | 506 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 77 | 15% | 0.2% | 617 | 568 | 0 |
+| ladder | 50 | 122 | 15.8% | 0.6% | 649 | 602 | 0 |
+| ladder | 100 | 240 | 15% | 0.8% | 598 | 553 | 0 |
+| ladder | 200 | 479 | 16.2% | 0.6% | 586 | 527 | 0 |
+| between | 150 | 350 | 15.6% | 0.5% | 615 | 562 | 0 |
+| confirm | 100 | 210 | 15.9% | 0.4% | 701 | 640 | 0 |
+
+Customers: 113075 made orders in this stack, at most 2 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 115047 tickets taken from the hot zone, 115047 in orders.
+Scans of the whole seat table since the database was created: 13.
+Seat check: 94787 seats of the hall held, 94787 in orders, 0 not held by their order; seats used up to number 447230 of 1000000.
+
+Requests answered by each instance since it started: 452695.
+
+**Highest rate without breaking: 764 req/s**, with 100 requests open, p95 399 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 100** (held for 60s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 15:23:33.
+
+#### rush-3
+
+- Commit 5dc05fe
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 25 50 100 200; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 15:28:41
+
+Warm-up, not counted: 5 runs at 50 requests at once, req/s 166 293 645 737 755.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 25 | 791 | 31 | 83 | 101 | 60 | 96 | 0% | 0 | 24 | good |
+| ladder | 50 | 686 | 72 | 203 | 278 | 102 | 261 | 0% | 0 | 49 | good |
+| ladder | 100 | 707 | 140 | 434 | 595 | 203 | 562 | 0% | 0 | 99 | good |
+| ladder | 200 | 758 | 262 | 819 | 1151 | 387 | 1080 | 0% | 0 | 199 | slow |
+| between | 150 | 810 | 184 | 576 | 801 | 272 | 748 | 0% | 0 | 149 | slow |
+| confirm | 100 | 772 | 128 | 398 | 538 | 190 | 500 | 0% | 0 | 99 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 25 | 10 | 15 | 6.5 | 7.0 | 8.9 | 389% | 189% | 15% | - | 86% | 604 MB |
+| ladder | 50 | 50 | 10 | 38 | 7.6 | 28.4 | 8.7 | 382% | 178% | 15% | - | 86% | 615 MB |
+| ladder | 100 | 100 | 10 | 88 | 7.4 | 68.7 | 8.9 | 404% | 190% | 14% | - | 87% | 635 MB |
+| ladder | 200 | 200 | 10 | 190 | 6.9 | 141.3 | 8.9 | 394% | 184% | 15% | - | 89% | 638 MB |
+| between | 150 | 150 | 10 | 140 | 6.4 | 96.8 | 8.9 | 391% | 188% | 15% | - | 90% | 646 MB |
+| confirm | 100 | 100 | 10 | 89 | 6.6 | 62.8 | 8.6 | 391% | 186% | 15% | - | 92% | 642 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 25 | 7397 | 97 | 7425 | 96 |
+| ladder | 50 | 6401 | 264 | 6305 | 259 |
+| ladder | 100 | 6612 | 573 | 6396 | 542 |
+| ladder | 200 | 7026 | 1101 | 6986 | 1051 |
+| between | 150 | 7415 | 759 | 7518 | 727 |
+| confirm | 100 | 7187 | 505 | 7256 | 497 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 72 | 15.9% | 0.4% | 714 | 658 | 0 |
+| ladder | 50 | 118 | 15% | 0.6% | 590 | 545 | 0 |
+| ladder | 100 | 236 | 15.9% | 0.5% | 618 | 565 | 0 |
+| ladder | 200 | 419 | 15.5% | 0.6% | 661 | 602 | 0 |
+| between | 150 | 302 | 15.4% | 0.5% | 704 | 639 | 0 |
+| confirm | 100 | 207 | 15.4% | 0.4% | 675 | 622 | 0 |
+
+Customers: 121736 made orders in this stack, at most 2 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 123564 tickets taken from the hot zone, 123564 in orders.
+Scans of the whole seat table since the database was created: 13.
+Seat check: 102419 seats of the hall held, 102419 in orders, 0 not held by their order; seats used up to number 480217 of 1000000.
+
+Requests answered by each instance since it started: 486149.
+
+**Highest rate without breaking: 810 req/s**, with 150 requests open, p95 576 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 100** (held for 60s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 15:43:25.
+
+#### The three passes together
+
+| open requests | measurements | req/s | p95 ms, all requests | p95 ms, bookings only |
+|--:|--:|--:|--:|--:|
+| 25 | 3 | 781 / 679 / 791 | 84 / 89 / 83 | 96 / 100 / 96 |
+| 50 | 3 | 719 / 695 / 686 | 197 / 201 / 203 | 249 / 258 / 261 |
+| 100 | 6 | 770, 795; 684, 764; 707, 772 | 398, 382; 444, 399; 434, 398 | 512, 496; 568, 515; 562, 500 |
+| 150 | 3 | 699 / 689 / 810 | 653 / 676 / 576 | 916 / 948 / 748 |
+| 200 | 3 | 706 / 657 / 758 | 881 / 931 / 819 | 1113 / 1266 / 1080 |
+
+- 100 meets the claim rule (all six measurements); 150 and 200 do not.
+- Failed requests show as 0% in every measured level (rounded to two decimals), with no timeout and no wrong answer. The
+  raw summaries in `target/loadtest/runs/` have exactly 0 for the third pass; each pass overwrites those of the one
+  before, so the first two can only be quoted as rounded.
+- 1,461,871 requests answered, warm-up included. Tickets and seats matched the orders after each pass, no buyer was above
+  the limit, no `ERROR` line in the application logs.
+
+### Run 28: sale day, 30 minutes
+
+- **When:** 15:44 to 16:16, straight after run 27 on the same machine settings
+- **Command:** `loadtest/soak.sh` (from `make load-campaign`)
+- **Code:** commit `5dc05fe`
+- **CPU clock:** mean 1,172 MHz, 67% of samples under 1.2 GHz, highest 60 °C
+- While this run went on, result files, documents and source files were read a few times (small file reads and `git log`;
+  nothing was built, and neither the database nor the containers were queried).
+
+#### Report
+
+- Commit 5dc05fe; 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads
+- app 2 CPU / 2 GB, PostgreSQL 2 CPU / 1 GB, Redis 1 CPU, pool 10; k6 on the same machine
+- 30 minutes; shoppers 300, peak 3000 waiting for the sale that opens at minute 6.0; 150 bidders
+
+##### Minute by minute
+
+CPU: 200% = both cores busy. Memory and orders are the last sample of the minute.
+
+| minute | req/s | p95 ms | failed | app CPU | app MB | db CPU | lock waits (max) | orders paid | pending | cancelled |
+|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| 0 | 48 | 5927 | 0.79% | 120% | 657 | 6% | 0 | 9 | 25 | 0 |
+| 1 | 116 | 66 | 0% | 96% | 664 | 12% | 0 | 69 | 57 | 0 |
+| 2 | 127 | 72 | 0% | 103% | 669 | 10% | 0 | 144 | 87 | 0 |
+| 3 | 128 | 71 | 0% | 96% | 670 | 9% | 0 | 224 | 109 | 0 |
+| 4 | 128 | 71 | 0% | 98% | 668 | 9% | 0 | 324 | 124 | 0 |
+| 5 | 141 | 66 | 0% | 82% | 672 | 12% | 0 | 411 | 157 | 0 |
+| 6 | 342 | 8752 | 0.17% | 202% | 940 | 98% | 0 | 1090 | 1727 | 0 |
+| 7 | 467 | 1653 | 0% | 152% | 923 | 69% | 0 | 2698 | 1264 | 0 |
+| 8 | 475 | 11 | 0% | 123% | 922 | 57% | 0 | 3577 | 1484 | 0 |
+| 9 | 481 | 11 | 0% | 116% | 922 | 58% | 0 | 4610 | 1746 | 0 |
+| 10 | 479 | 11 | 0% | 120% | 923 | 55% | 0 | 5457 | 1980 | 0 |
+| 11 | 460 | 11 | 0% | 116% | 924 | 51% | 0 | 6449 | 2240 | 0 |
+| 12 | 319 | 11 | 0% | 80% | 923 | 39% | 0 | 7374 | 2305 | 0 |
+| 13 | 108 | 12 | 0% | 29% | 915 | 14% | 0 | 7547 | 2257 | 0 |
+| 14 | 139 | 10 | 0% | 38% | 827 | 16% | 0 | 7646 | 2288 | 0 |
+| 15 | 129 | 9 | 0% | 34% | 793 | 12% | 0 | 7733 | 2323 | 0 |
+| 16 | 100 | 12 | 0% | 35% | 771 | 13% | 0 | 7827 | 2341 | 8 |
+| 17 | 134 | 9 | 0% | 44% | 766 | 16% | 0 | 7907 | 2345 | 28 |
+| 18 | 134 | 12 | 0% | 50% | 760 | 20% | 0 | 8004 | 2345 | 51 |
+| 19 | 105 | 14 | 0% | 40% | 760 | 17% | 0 | 8084 | 2329 | 78 |
+| 20 | 139 | 8 | 0% | 47% | 756 | 20% | 0 | 8179 | 2343 | 93 |
+| 21 | 140 | 8 | 0% | 48% | 756 | 18% | 0 | 8256 | 2337 | 125 |
+| 22 | 108 | 17 | 0% | 42% | 749 | 19% | 0 | 8400 | 1937 | 638 |
+| 23 | 166 | 14 | 0% | 57% | 748 | 22% | 0 | 8566 | 1766 | 864 |
+| 24 | 170 | 13 | 0% | 57% | 746 | 25% | 0 | 8763 | 1543 | 1121 |
+| 25 | 108 | 15 | 0% | 42% | 740 | 18% | 0 | 8916 | 1273 | 1395 |
+| 26 | 170 | 13 | 0% | 58% | 741 | 26% | 0 | 9061 | 1080 | 1639 |
+| 27 | 200 | 9 | 0% | 69% | 740 | 28% | 0 | 9176 | 840 | 1888 |
+| 28 | 64 | 16 | 0% | 21% | 740 | 12% | 0 | 9256 | 690 | 2065 |
+| 29 | 38 | 15 | 0% | 13% | 740 | 7% | 0 | 9318 | 646 | 2097 |
+| 30 | 1 | 20 | 0% | 0% | 739 | 2% | 0 | 9323 | 626 | 2116 |
+
+##### By endpoint
+
+| endpoint | requests | p50 ms | p95 ms | p99 ms | max ms | failed |
+|---|--:|--:|--:|--:|--:|--:|
+| auctions | 6221 | 5 | 9 | 3778 | 8400 | 0% |
+| auction | 88641 | 4 | 7 | 2006 | 9195 | 0% |
+| bid-history | 13210 | 5 | 7 | 1764 | 8676 | 0% |
+| bid | 2506 | 10 | 72 | 5074 | 9249 | 0% |
+| book | 17636 | 14 | 8571 | 9458 | 10002 | 0.14% |
+| event-detail | 61171 | 5 | 1446 | 5500 | 10001 | 0.01% |
+| event-list | 55767 | 3 | 12 | 3293 | 8437 | 0% |
+| ipn | 10833 | 12 | 4137 | 5787 | 9222 | 0% |
+| leaderboard | 30961 | 4 | 6 | 2010 | 8994 | 0% |
+| login | 3173 | 73 | 3274 | 9622 | 10001 | 0.69% |
+| orders | 6211 | 4 | 5 | 12 | 8399 | 0% |
+| order | 10311 | 4 | 2929 | 4263 | 8418 | 0% |
+| pay | 10476 | 10 | 7926 | 9203 | 10001 | 0.05% |
+| refresh | 6442 | 8 | 3695 | 6894 | 9017 | 0% |
+| return | 10325 | 4 | 3380 | 4819 | 8390 | 0% |
+| seat-map | 8414 | 8 | 7867 | 8599 | 9299 | 0% |
+| tickets | 9309 | 3 | 2595 | 3693 | 8401 | 0% |
+
+Total: 351607 requests, 192 req/s on average.
+
+##### What happened
+
+| | count |
+|---|--:|
+| bookings | 12043 |
+| payments ok | 9309 |
+| payments declined | 1002 |
+| duplicate ipn answered 02 | 508 |
+| abandoned | 1874 |
+| seat conflicts | 3167 |
+| sold out | 19213 |
+| limit refusals | 691 |
+| not on sale | 1293 |
+| bids accepted | 2015 |
+| bids outbid | 491 |
+| bids too late | 0 |
+| auction orders paid | 8 |
+| auction orders ignored | 5 |
+| paid but not applied | 0 |
+| unexpected | 57 |
+
+##### Data after the run
+
+| check | found (must be 0) |
+|---|--:|
+| a seat with two live tickets | 0 |
+| a paid order whose tickets do not match its lines | 0 |
+| a ticket on an order that is not paid | 0 |
+| a standing zone whose counter does not match orders and auctions | 0 |
+| a sold seat without a ticket | 0 |
+| a ticket on a seat that is not sold | 0 |
+| a held seat without an unpaid order | 0 |
+| a paid order without exactly one successful payment | 0 |
+| a successful payment on an order that is not paid | 0 |
+| an auction price that is not its highest bid | 0 |
+| an auction whose bid count is wrong | 0 |
+| a bid below the one before plus the increment | 0 |
+| an auction still live 2 minutes after its end | 0 |
+| an unpaid order 12 minutes past its deadline | 0 |
+| a stored payment callback that was not processed | 0 |
+| a customer with more tickets than the event allows | 0 |
+
+- auction offers ACCEPTED: 8
+- auction offers EXPIRED: 4
+- auction offers PENDING: 2
+- auctions AWAITING_PAYMENT: 2
+- auctions SETTLED: 8
+- bids total: 2015
+- orders CANCELLED: 2156
+- orders PAID: 9323
+- orders PENDING_PAYMENT: 586
+- payments FAILED: 1002
+- payments PENDING: 151
+- payments SUCCEEDED: 9323
+
+##### Health
+
+- app: status running, restarts 0, killed for memory false
+- database: status running, restarts 0, killed for memory false
+- cache: status running, restarts 0, killed for memory false
+- application log: 0 ERROR and 2 WARN lines
+- database log: 0 deadlocks, 0 lock waits over 1 s, 0 statements over 1 s
+- garbage collection: 667 pauses, 5.2 s in total, longest 94 ms
+
+Most frequent WARN and ERROR messages:
+
+```
+      1 WARN o.s.core.events.SpringDocAppInitializer  : SpringDoc /vN/api-docs endpoint is enabled by default. To disable it in production, set the property 'springdoc.api-docs.enabled=false'
+      1 WARN o.s.core.events.SpringDocAppInitializer  : SpringDoc /swagger-ui.html endpoint is enabled by default. To disable it in production, set the property 'springdoc.swagger-ui.enabled=false'
+```
+
+#### The 57 failed requests
+
+All timed out after 10 s. 15:45 (first minute): 22 logins, 1 event page. 15:51 (the sale opens): 25 bookings, 5 payment
+starts, 4 event pages.
+
+The booking gate benchmark ran after this (16:17 to 16:20, CPU mean 1,828 MHz); its result is in
+[benchmarks.md](benchmarks.md#booking-gate-on-the-real-flow).
+
+### Run 29: the seat map before and after projections, old and new in turn
+
+- **When:** 17:55 to 18:54, on mains power, platform profile `balanced-performance`; the IDE and the web browser closed
+  (the background service of JetBrains Toolbox kept running; it had used 10 s of CPU in 89 minutes)
+- **Command:** four passes of `APP_CPUS=4 DB_CPUS=4 ROUNDS=1 LEVELS="100" LEVEL_SECONDS=60 CONFIRM=60 WARM_MIN=5
+  WARM_MAX=6 loadtest/run.sh rush`, from a script outside the repository
+- **Code:** old `c72ac09`, new `734443e`, each in a detached worktree of its own, with the same load test scripts
+- **Rule, set before the runs:** the change counts as an improvement in application CPU per request (app CPU / req/s)
+  only if all four measurements of the new code are below all four of the old code
+- A first start at 17:41 measured nothing: it took the Toolbox service for an open IDE and went on waiting.
+
+**CPU clock** (mean of all cores, sampled every 15 s):
+
+| pass | mean MHz, whole pass | samples under 1.2 GHz | mean MHz while the application ran | samples under 1.2 GHz | highest °C |
+|---|--:|--:|--:|--:|--:|
+| old-1 | 1824 | 49% | 1329 | 62% | 91 |
+| new-1 | 1975 | 45% | 1601 | 53% | 90 |
+| old-2 | 1746 | 58% | 1110 | 76% | 90 |
+| new-2 | 2095 | 47% | 1676 | 59% | 90 |
+
+#### old-1
+
+- Commit c72ac09
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 100; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 18:00:43
+
+Warm-up, not counted: 6 runs at 50 requests at once, req/s 168 310 583 706 797 718.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 100 | 796 | 125 | 386 | 545 | 187 | 499 | 0% | 0 | 99 | good |
+| confirm | 100 | 730 | 136 | 415 | 583 | 200 | 540 | 0% | 0 | 99 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 100 | 100 | 10 | 90 | 6.5 | 61.1 | 8.9 | 386% | 191% | 14% | - | 88% | 644 MB |
+| confirm | 100 | 100 | 10 | 90 | 7.1 | 66.9 | 8.7 | 371% | 179% | 14% | - | 87% | 642 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 100 | 7470 | 505 | 7428 | 493 |
+| confirm | 100 | 6723 | 547 | 6777 | 532 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 100 | 210 | 15.6% | 0.2% | 677 | 621 | 0 |
+| confirm | 100 | 231 | 15.4% | 0.7% | 630 | 575 | 0 |
+
+Customers: 80967 made orders in this stack, at most 2 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 81678 tickets taken from the hot zone, 81678 in orders.
+Scans of the whole seat table since the database was created: 13.
+Seat check: 67031 seats of the hall held, 67031 in orders, 0 not held by their order; seats used up to number 314979 of 1000000.
+
+Requests answered by each instance since it started: 318960.
+
+**Highest rate without breaking: 796 req/s**, with 100 requests open, p95 386 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 100** (held for 60s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 18:10:40.
+
+#### new-1
+
+- Commit 734443e
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 100; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 18:16:34
+
+Warm-up, not counted: 5 runs at 50 requests at once, req/s 196 508 1503 1555 1457.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 100 | 1786 | 56 | 178 | 265 | 81 | 236 | 0% | 0 | 99 | good |
+| confirm | 100 | 1605 | 62 | 209 | 333 | 87 | 299 | 0% | 0 | 99 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 100 | 100 | 10 | 89 | 2.7 | 26.9 | 7.9 | 380% | 253% | 18% | - | 122% | 641 MB |
+| confirm | 100 | 100 | 10 | 90 | 3.0 | 30.5 | 8.4 | 373% | 245% | 19% | - | 118% | 657 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 100 | 16643 | 239 | 16615 | 232 |
+| confirm | 100 | 14889 | 299 | 14915 | 299 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 100 | 88 | 15.9% | 0.2% | 1608 | 1481 | 0 |
+| confirm | 100 | 97 | 15.6% | 0.2% | 1369 | 1257 | 0 |
+
+Customers: 146414 made orders in this stack, at most 2 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 146977 tickets taken from the hot zone, 146977 in orders.
+Scans of the whole seat table since the database was created: 11.
+Seat check: 121506 seats of the hall held, 121506 in orders, 0 not held by their order; seats used up to number 566534 of 1000000.
+
+Requests answered by each instance since it started: 574341.
+
+**Highest rate without breaking: 1786 req/s**, with 100 requests open, p95 178 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 100** (held for 60s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 18:25:25.
+
+#### old-2
+
+- Commit c72ac09
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 100; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 18:30:36
+
+Warm-up, not counted: 5 runs at 50 requests at once, req/s 159 283 613 713 772.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 100 | 660 | 150 | 463 | 610 | 212 | 584 | 0% | 0 | 99 | good |
+| confirm | 100 | 688 | 144 | 440 | 597 | 207 | 566 | 0% | 0 | 99 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 100 | 100 | 10 | 88 | 7.9 | 73.3 | 8.9 | 399% | 179% | 15% | - | 86% | 642 MB |
+| confirm | 100 | 100 | 10 | 86 | 7.5 | 70.2 | 8.9 | 399% | 183% | 14% | - | 85% | 637 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 100 | 6127 | 592 | 6112 | 571 |
+| confirm | 100 | 6315 | 575 | 6435 | 554 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 100 | 252 | 15.4% | 0.5% | 572 | 522 | 0 |
+| confirm | 100 | 243 | 15.6% | 0.8% | 588 | 537 | 0 |
+
+Customers: 65489 made orders in this stack, at most 2 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 65911 tickets taken from the hot zone, 65911 in orders.
+Scans of the whole seat table since the database was created: 12.
+Seat check: 54236 seats of the hall held, 54236 in orders, 0 not held by their order; seats used up to number 255221 of 1000000.
+
+Requests answered by each instance since it started: 258259.
+
+**Highest rate without breaking: 688 req/s**, with 100 requests open, p95 440 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 100** (held for 60s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 18:39:18.
+
+#### new-2
+
+- Commit 734443e
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 100; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 18:44:27
+
+Warm-up, not counted: 5 runs at 50 requests at once, req/s 201 379 1013 1513 1612.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 100 | 1799 | 55 | 175 | 247 | 81 | 224 | 0% | 0 | 99 | good |
+| confirm | 100 | 1511 | 66 | 227 | 336 | 91 | 310 | 0% | 0 | 99 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 100 | 100 | 10 | 87 | 2.6 | 26.5 | 8.0 | 389% | 270% | 19% | - | 122% | 653 MB |
+| confirm | 100 | 100 | 10 | 90 | 3.3 | 32.6 | 8.3 | 350% | 248% | 17% | - | 115% | 650 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 100 | 16634 | 227 | 16759 | 219 |
+| confirm | 100 | 13996 | 306 | 14158 | 314 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 100 | 90 | 15.5% | 0.3% | 1632 | 1508 | 0 |
+| confirm | 100 | 104 | 15.3% | 0.5% | 1347 | 1244 | 0 |
+
+Customers: 135486 made orders in this stack, at most 2 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 135977 tickets taken from the hot zone, 135977 in orders.
+Scans of the whole seat table since the database was created: 13.
+Seat check: 111423 seats of the hall held, 111423 in orders, 0 not held by their order; seats used up to number 522182 of 1000000.
+
+Requests answered by each instance since it started: 529302.
+
+**Highest rate without breaking: 1799 req/s**, with 100 requests open, p95 175 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 100** (held for 60s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 18:53:19.
+
+#### The four passes together
+
+All four measurements of the new code used less application CPU per request (2.13 to 2.32 ms) than any of the old
+(4.85 to 6.05 ms). The raw summaries show 0 failed requests, wrong answers and timeouts in all eight measurements; no
+`ERROR` line in the application logs. Conclusions and what the runs do not show are in
+[benchmarks.md](benchmarks.md#seat-map-read-with-projections-before-and-after).
+
+### Run 30: the rush, three passes, after the seat map change
+
+- **When:** 19:03 to 20:00, on mains power; platform profile `balanced-performance`, energy preference
+  `balance_performance`; the IDE and the web browser closed (the background service of JetBrains Toolbox kept running)
+- **Command:** `loadtest/campaign.sh`, each pass
+  `APP_CPUS=4 DB_CPUS=4 ROUNDS=1 LEVELS="25 50 100 200" LEVEL_SECONDS=60 CONFIRM=60 WARM_MIN=5 WARM_MAX=6 loadtest/run.sh rush`
+- **Code:** commit `6e2a50c`. One uncommitted change, in `loadtest/campaign.sh`: its check for an open IDE no longer
+  counts `jetbrainsd`
+- **Claim rule, set before the runs:** as in run 27
+- At 19:04, before the first measured level, the campaign's output and its CPU samples were read once (nothing was built,
+  and neither the database nor the containers were queried).
+
+**CPU clock** (mean of all cores, sampled every 15 s):
+
+| pass | mean MHz, whole pass | samples under 1.2 GHz | mean MHz while the application ran | samples under 1.2 GHz | mean °C while it ran | highest °C, whole pass |
+|---|--:|--:|--:|--:|--:|--:|
+| rush-1 | 2131 | 37% | 1891 | 39% | 52 | 91 |
+| rush-2 | 1833 | 54% | 1483 | 64% | 48 | 90 |
+| rush-3 | 1921 | 49% | 1633 | 56% | 51 | 90 |
+
+#### rush-1
+
+- Commit 6e2a50c
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 25 50 100 200; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 19:08:16
+
+Warm-up, not counted: 5 runs at 50 requests at once, req/s 175 358 1207 1487 1462.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 25 | 1529 | 16 | 51 | 69 | 27 | 65 | 0% | 0 | 24 | good |
+| ladder | 50 | 1377 | 36 | 124 | 180 | 49 | 165 | 0% | 0 | 49 | good |
+| ladder | 100 | 1443 | 69 | 230 | 346 | 94 | 313 | 0% | 0 | 99 | good |
+| ladder | 200 | 1766 | 112 | 370 | 565 | 152 | 509 | 0% | 0 | 199 | good |
+| confirm | 200 | 1642 | 121 | 407 | 621 | 163 | 561 | 0% | 0 | 199 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 25 | 10 | 15 | 3.1 | 3.0 | 8.2 | 384% | 248% | 19% | - | 116% | 621 MB |
+| ladder | 50 | 50 | 10 | 41 | 3.6 | 14.7 | 8.6 | 361% | 237% | 18% | - | 112% | 632 MB |
+| ladder | 100 | 100 | 10 | 90 | 3.4 | 33.5 | 8.2 | 355% | 236% | 19% | - | 115% | 637 MB |
+| ladder | 200 | 200 | 10 | 190 | 2.7 | 60.4 | 8.1 | 374% | 246% | 19% | - | 121% | 663 MB |
+| confirm | 200 | 200 | 10 | 190 | 2.9 | 64.1 | 8.4 | 373% | 252% | 19% | - | 120% | 666 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 25 | 14340 | 63 | 14450 | 66 |
+| ladder | 50 | 12751 | 159 | 12873 | 170 |
+| ladder | 100 | 13587 | 317 | 13425 | 310 |
+| ladder | 200 | 16356 | 514 | 16557 | 502 |
+| confirm | 200 | 15247 | 559 | 15428 | 561 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 31 | 15.6% | 0.2% | 1356 | 1263 | 0 |
+| ladder | 50 | 55 | 15.6% | 0.3% | 1241 | 1140 | 0 |
+| ladder | 100 | 107 | 15.5% | 0.6% | 1276 | 1175 | 0 |
+| ladder | 200 | 173 | 15.4% | 1.3% | 1622 | 1471 | 0 |
+| confirm | 200 | 190 | 12.7% | 9.4% | 1444 | 1183 | 0 |
+
+Customers: 186274 made orders in this stack, at most 4 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 212742 tickets taken from the hot zone, 212742 in orders.
+Scans of the whole seat table since the database was created: 11.
+Seat check: 176593 seats of the hall held, 176593 in orders, 0 not held by their order; seats used up to number 838130 of 1000000.
+
+Requests answered by each instance since it started: 849617.
+
+**Highest rate without breaking: 1766 req/s**, with 200 requests open, p95 370 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 200** (held for 60s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 19:21:34.
+
+#### rush-2
+
+- Commit 6e2a50c
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 25 50 100 200; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 19:26:45
+
+Warm-up, not counted: 5 runs at 50 requests at once, req/s 194 380 1336 1491 1494.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 25 | 1615 | 15 | 49 | 68 | 25 | 63 | 0% | 0 | 24 | good |
+| ladder | 50 | 1567 | 31 | 103 | 161 | 45 | 146 | 0% | 0 | 49 | good |
+| ladder | 100 | 1240 | 80 | 220 | 562 | 98 | 323 | 0% | 0 | 99 | good |
+| ladder | 200 | 1458 | 137 | 424 | 1003 | 196 | 711 | 0% | 0 | 199 | good |
+| confirm | 200 | 1475 | 135 | 423 | 730 | 173 | 598 | 0% | 0 | 199 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 25 | 10 | 14 | 3.0 | 2.9 | 8.1 | 388% | 253% | 19% | - | 118% | 625 MB |
+| ladder | 50 | 50 | 10 | 41 | 3.2 | 12.7 | 8.4 | 372% | 244% | 18% | - | 116% | 629 MB |
+| ladder | 100 | 100 | 10 | 91 | 4.0 | 39.3 | 8.7 | 308% | 209% | 16% | - | 100% | 651 MB |
+| ladder | 200 | 200 | 10 | 191 | 3.4 | 73.5 | 8.4 | 326% | 217% | 17% | - | 109% | 658 MB |
+| confirm | 200 | 200 | 10 | 191 | 3.3 | 70.8 | 8.5 | 339% | 218% | 18% | - | 111% | 662 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 25 | 14988 | 62 | 15025 | 65 |
+| ladder | 50 | 14574 | 143 | 14563 | 148 |
+| ladder | 100 | 11538 | 321 | 11649 | 324 |
+| ladder | 200 | 13509 | 709 | 13632 | 712 |
+| confirm | 200 | 13675 | 606 | 13847 | 589 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 29 | 15.9% | 0.1% | 1468 | 1353 | 0 |
+| ladder | 50 | 51 | 15.4% | 0.4% | 1381 | 1273 | 0 |
+| ladder | 100 | 120 | 15.3% | 0.8% | 1164 | 1076 | 0 |
+| ladder | 200 | 239 | 15.3% | 1.2% | 1245 | 1138 | 0 |
+| confirm | 200 | 206 | 13.2% | 9.4% | 1285 | 1076 | 0 |
+
+Customers: 185681 made orders in this stack, at most 4 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 210985 tickets taken from the hot zone, 210985 in orders.
+Scans of the whole seat table since the database was created: 11.
+Seat check: 174239 seats of the hall held, 174239 in orders, 0 not held by their order; seats used up to number 829063 of 1000000.
+
+Requests answered by each instance since it started: 840400.
+
+**Highest rate without breaking: 1615 req/s**, with 25 requests open, p95 49 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 200** (held for 60s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 19:39:59.
+
+#### rush-3
+
+- Commit 6e2a50c
+- 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads; 1 x app 4 CPU / 2 GB, PostgreSQL 4 CPU / 1 GB, Redis 1 CPU; pool 10; virtual threads false
+- k6 v2.0.0 on the same machine
+- Other containers running during the test: none
+- Traffic: 70% reads, 30% bookings; every client sends its next request when the answer arrives; levels: 25 50 100 200; 60s each after 10s of arriving
+- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)
+- Rush (rush.js): 200000 customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; 200000 old orders in the database
+
+##### Round 1, started 19:45:14
+
+Warm-up, not counted: 6 runs at 50 requests at once, req/s 200 389 1185 1685 1476 1832.
+
+| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| ladder | 25 | 1554 | 16 | 56 | 79 | 21 | 74 | 0% | 0 | 24 | good |
+| ladder | 50 | 1658 | 30 | 99 | 161 | 43 | 145 | 0% | 0 | 49 | good |
+| ladder | 100 | 1668 | 59 | 195 | 294 | 85 | 266 | 0% | 0 | 99 | good |
+| ladder | 200 | 1551 | 128 | 398 | 640 | 163 | 550 | 0% | 0 | 199 | good |
+| confirm | 200 | 1705 | 117 | 397 | 621 | 151 | 571 | 0% | 0 | 199 | good |
+
+Server side (CPU: 100% = one core; connections: pool of 10 per instance, figures added up over 1).
+
+| run | open requests | busy threads (max) | connections in use (max) | waiting for one (max) | held ms | waited ms | connections busy on average | app CPU | db CPU | redis CPU | nginx CPU | k6 CPU | k6 RAM |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 25 | 10 | 15 | 3.1 | 3.6 | 8.3 | 362% | 259% | 19% | - | 111% | 625 MB |
+| ladder | 50 | 50 | 10 | 40 | 2.9 | 11.8 | 8.2 | 356% | 243% | 18% | - | 115% | 641 MB |
+| ladder | 100 | 100 | 10 | 89 | 2.8 | 28.6 | 8.2 | 378% | 260% | 19% | - | 122% | 658 MB |
+| ladder | 200 | 200 | 10 | 191 | 3.1 | 68.0 | 8.4 | 340% | 226% | 17% | - | 113% | 660 MB |
+| confirm | 200 | 200 | 10 | 191 | 2.8 | 61.9 | 8.3 | 372% | 241% | 18% | - | 121% | 664 MB |
+
+Bookings by kind (counts and p95 of the measured part).
+
+| run | open requests | seat bookings | seat p95 | standing bookings | standing p95 |
+|---|--:|--:|--:|--:|--:|
+| ladder | 25 | 14587 | 69 | 14429 | 78 |
+| ladder | 50 | 15572 | 140 | 15353 | 149 |
+| ladder | 100 | 15617 | 267 | 15493 | 266 |
+| ladder | 200 | 14293 | 544 | 14539 | 554 |
+| confirm | 200 | 15825 | 571 | 15814 | 570 |
+
+Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed).
+
+| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| ladder | 25 | 25 | 15.6% | 0.3% | 1355 | 1257 | 0 |
+| ladder | 50 | 49 | 15.9% | 0.3% | 1476 | 1355 | 0 |
+| ladder | 100 | 93 | 14.6% | 4.3% | 1456 | 1280 | 0 |
+| ladder | 200 | 187 | 12.3% | 9.7% | 1374 | 1176 | 0 |
+| confirm | 200 | 184 | 12.4% | 10% | 1462 | 1226 | 0 |
+
+Customers: 189679 made orders in this stack, at most 4 each; 0 above an event's ticket limit.
+Scans of the whole order_items table before these checks: 4.
+
+Stock check: 244247 tickets taken from the hot zone, 244247 in orders.
+Scans of the whole seat table since the database was created: 11.
+Seat check: 204723 seats of the hall held, 204723 in orders, 0 not held by their order; seats used up to number 989720 of 1000000.
+
+Requests answered by each instance since it started: 1003386.
+
+**Highest rate without breaking: 1705 req/s**, with 200 requests open, p95 397 ms.
+**Most requests open at once with p95 < 500 ms and < 1% failed: 200** (held for 60s: yes).
+**Never broke; the highest level tried is in the table.**
+Round 1 ended 19:59:40.
+
+#### The three passes together
+
+| open requests | measurements | req/s | p95 ms, all requests | p95 ms, bookings only |
+|--:|--:|--:|--:|--:|
+| 25 | 3 | 1529 / 1615 / 1554 | 51 / 49 / 56 | 65 / 63 / 74 |
+| 50 | 3 | 1377 / 1567 / 1658 | 124 / 103 / 99 | 165 / 146 / 145 |
+| 100 | 3 | 1443 / 1240 / 1668 | 230 / 220 / 195 | 313 / 323 / 266 |
+| 200 | 6 | 1766, 1642; 1458, 1475; 1551, 1705 | 370, 407; 424, 423; 398, 397 | 509, 561; 711, 598; 550, 571 |
+
+- 200, the highest level tried, meets the claim rule (all six measurements). Bookings alone were above 500 ms there.
+- Failed requests show as 0% in every measured level (rounded to two decimals), with no timeout and no wrong answer. The
+  raw summaries in `target/loadtest/runs/` have exactly 0 for the third pass; each pass overwrites those of the one
+  before, so the first two can only be quoted as rounded.
+- 2,693,403 requests answered, warm-up included. Tickets and seats matched the orders after each pass, no buyer was above
+  the limit, no `ERROR` line in the application logs.
+- The seeded data nearly ran out: pass 3 reached seat 989,720 of 1,000,000. Buyers who came round again met the ticket
+  limit: 9.4 to 10% of bookings in each second measurement at 200 and in the first of pass 3, 4.3% at 100 in pass 3,
+  0.1 to 1.3% in the others.
+
+### Run 31: sale day, 30 minutes, after the seat map change
+
+- **When:** 20:00 to 20:33, straight after run 30 on the same machine settings
+- **Command:** `loadtest/soak.sh` (from `loadtest/campaign.sh`)
+- **Code:** commit `6e2a50c`, and the uncommitted change of run 30
+- **CPU clock:** mean 1,188 MHz, 71% of samples under 1.2 GHz, highest 57 °C
+- At 20:14, while this run went on, the campaign log and the result files of run 30 were read once (nothing was built,
+  and neither the database nor the containers were queried).
+
+#### Report
+
+- Commit 6e2a50c; 12th Gen Intel(R) Core(TM) i5-12450HX, 12 threads
+- app 2 CPU / 2 GB, PostgreSQL 2 CPU / 1 GB, Redis 1 CPU, pool 10; k6 on the same machine
+- 30 minutes; shoppers 300, peak 3000 waiting for the sale that opens at minute 6.0; 150 bidders
+
+##### Minute by minute
+
+CPU: 200% = both cores busy. Memory and orders are the last sample of the minute.
+
+| minute | req/s | p95 ms | failed | app CPU | app MB | db CPU | lock waits (max) | orders paid | pending | cancelled |
+|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| 0 | 46 | 6374 | 1.7% | 110% | 625 | 6% | 0 | 5 | 29 | 0 |
+| 1 | 115 | 68 | 0% | 101% | 646 | 10% | 0 | 64 | 61 | 0 |
+| 2 | 127 | 72 | 0% | 103% | 650 | 9% | 0 | 146 | 95 | 0 |
+| 3 | 127 | 72 | 0% | 97% | 650 | 8% | 0 | 247 | 120 | 0 |
+| 4 | 127 | 72 | 0% | 94% | 651 | 8% | 0 | 322 | 132 | 0 |
+| 5 | 139 | 67 | 0% | 86% | 651 | 12% | 0 | 413 | 164 | 0 |
+| 6 | 421 | 6649 | 0% | 200% | 929 | 108% | 0 | 1449 | 1546 | 0 |
+| 7 | 482 | 169 | 0% | 129% | 917 | 61% | 0 | 2870 | 1306 | 0 |
+| 8 | 481 | 12 | 0% | 121% | 917 | 54% | 0 | 3780 | 1480 | 0 |
+| 9 | 476 | 14 | 0% | 120% | 921 | 59% | 0 | 4799 | 1735 | 0 |
+| 10 | 485 | 11 | 0% | 118% | 922 | 55% | 0 | 5653 | 1951 | 0 |
+| 11 | 490 | 11 | 0% | 122% | 922 | 55% | 0 | 6629 | 2192 | 0 |
+| 12 | 328 | 12 | 0% | 77% | 922 | 36% | 0 | 7499 | 2282 | 0 |
+| 13 | 130 | 11 | 0% | 45% | 906 | 18% | 0 | 7659 | 2237 | 0 |
+| 14 | 151 | 12 | 0% | 52% | 905 | 22% | 0 | 7758 | 2259 | 0 |
+| 15 | 147 | 8 | 0% | 50% | 905 | 20% | 0 | 7838 | 2275 | 0 |
+| 16 | 100 | 13 | 0% | 37% | 904 | 16% | 0 | 7925 | 2302 | 9 |
+| 17 | 134 | 8 | 0% | 48% | 904 | 18% | 0 | 7998 | 2304 | 31 |
+| 18 | 137 | 12 | 0% | 52% | 904 | 19% | 0 | 8098 | 2310 | 61 |
+| 19 | 103 | 13 | 0% | 39% | 905 | 16% | 0 | 8197 | 2291 | 100 |
+| 20 | 145 | 8 | 0% | 46% | 900 | 20% | 0 | 8272 | 2332 | 100 |
+| 21 | 141 | 8 | 0% | 45% | 905 | 18% | 0 | 8363 | 2348 | 122 |
+| 22 | 106 | 16 | 0% | 39% | 907 | 20% | 0 | 8493 | 1907 | 665 |
+| 23 | 164 | 14 | 0% | 53% | 907 | 25% | 0 | 8710 | 1706 | 895 |
+| 24 | 175 | 13 | 0% | 55% | 907 | 24% | 0 | 8865 | 1502 | 1137 |
+| 25 | 106 | 16 | 0% | 34% | 907 | 19% | 0 | 9044 | 1289 | 1379 |
+| 26 | 170 | 11 | 0% | 53% | 908 | 24% | 0 | 9152 | 1043 | 1632 |
+| 27 | 198 | 7 | 0% | 51% | 908 | 27% | 0 | 9252 | 845 | 1859 |
+| 28 | 59 | 13 | 0% | 20% | 908 | 9% | 0 | 9331 | 671 | 2052 |
+| 29 | 38 | 12 | 0% | 11% | 907 | 6% | 0 | 9386 | 643 | 2078 |
+| 30 | 0 | 18 | 0% | 0% | 907 | 2% | 0 | 9388 | 625 | 2097 |
+
+##### By endpoint
+
+| endpoint | requests | p50 ms | p95 ms | p99 ms | max ms | failed |
+|---|--:|--:|--:|--:|--:|--:|
+| auctions | 6529 | 5 | 9 | 2803 | 8895 | 0% |
+| auction | 93654 | 4 | 7 | 1360 | 7117 | 0% |
+| bid-history | 13942 | 5 | 8 | 1294 | 6820 | 0% |
+| bid | 2514 | 10 | 56 | 2198 | 7065 | 0% |
+| book | 17402 | 15 | 6651 | 7400 | 10001 | 0.01% |
+| event-detail | 62578 | 5 | 709 | 4361 | 10008 | 0% |
+| event-list | 57174 | 3 | 11 | 1726 | 6548 | 0% |
+| ipn | 10993 | 12 | 2273 | 3421 | 7226 | 0% |
+| leaderboard | 32711 | 4 | 6 | 1727 | 7328 | 0% |
+| login | 3195 | 74 | 3673 | 10000 | 10001 | 1.38% |
+| orders | 6519 | 3 | 5 | 13 | 6498 | 0% |
+| order | 10450 | 4 | 1676 | 2597 | 6363 | 0% |
+| pay | 10611 | 11 | 5942 | 7098 | 9316 | 0% |
+| refresh | 6431 | 8 | 1794 | 5271 | 6992 | 0% |
+| return | 10460 | 4 | 1888 | 2866 | 6633 | 0% |
+| seat-map | 8321 | 5 | 6261 | 6637 | 10001 | 0.01% |
+| tickets | 9379 | 3 | 1489 | 2379 | 6487 | 0% |
+
+Total: 362863 requests, 198 req/s on average.
+
+##### What happened
+
+| | count |
+|---|--:|
+| bookings | 12099 |
+| payments ok | 9379 |
+| payments declined | 1071 |
+| duplicate ipn answered 02 | 533 |
+| abandoned | 1810 |
+| seat conflicts | 3088 |
+| sold out | 20032 |
+| limit refusals | 584 |
+| not on sale | 1315 |
+| bids accepted | 2017 |
+| bids outbid | 494 |
+| bids too late | 3 |
+| auction orders paid | 9 |
+| auction orders ignored | 1 |
+| paid but not applied | 0 |
+| unexpected | 48 |
+
+##### Data after the run
+
+| check | found (must be 0) |
+|---|--:|
+| a seat with two live tickets | 0 |
+| a paid order whose tickets do not match its lines | 0 |
+| a ticket on an order that is not paid | 0 |
+| a standing zone whose counter does not match orders and auctions | 0 |
+| a sold seat without a ticket | 0 |
+| a ticket on a seat that is not sold | 0 |
+| a held seat without an unpaid order | 0 |
+| a paid order without exactly one successful payment | 0 |
+| a successful payment on an order that is not paid | 0 |
+| an auction price that is not its highest bid | 0 |
+| an auction whose bid count is wrong | 0 |
+| a bid below the one before plus the increment | 0 |
+| an auction still live 2 minutes after its end | 0 |
+| an unpaid order 12 minutes past its deadline | 0 |
+| a stored payment callback that was not processed | 0 |
+| a customer with more tickets than the event allows | 0 |
+
+- auction offers ACCEPTED: 9
+- auction offers EXPIRED: 1
+- auction offers PENDING: 1
+- auctions AWAITING_PAYMENT: 1
+- auctions SETTLED: 9
+- bids total: 2017
+- orders CANCELLED: 2150
+- orders PAID: 9388
+- orders PENDING_PAYMENT: 573
+- payments FAILED: 1073
+- payments PENDING: 150
+- payments SUCCEEDED: 9388
+
+##### Health
+
+- app: status running, restarts 0, killed for memory false
+- database: status running, restarts 0, killed for memory false
+- cache: status running, restarts 0, killed for memory false
+- application log: 0 ERROR and 3 WARN lines
+- database log: 0 deadlocks, 0 lock waits over 1 s, 0 statements over 1 s
+- garbage collection: 594 pauses, 4.1 s in total, longest 89 ms
+
+Most frequent WARN and ERROR messages:
+
+```
+      1 WARN o.s.core.events.SpringDocAppInitializer  : SpringDoc /vN/api-docs endpoint is enabled by default. To disable it in production, set the property 'springdoc.api-docs.enabled=false'
+      1 WARN o.s.core.events.SpringDocAppInitializer  : SpringDoc /swagger-ui.html endpoint is enabled by default. To disable it in production, set the property 'springdoc.swagger-ui.enabled=false'
+      1 WARN c.b.c.exceptions.GlobalExceptionHandler  : Response already committed. Ignoring: org.springframework.http.converter.HttpMessageNotWritableException: Could not write JSON: ServletOutputStream failed to write: java.io
+```
+
+#### The 48 failed requests
+
+All timed out after 10 s. 20:01:41 to 20:01:42 (first minute): 44 logins, 2 bookings, 1 seat map. 20:07:19 (the sale
+opens): 1 event page. Besides the two start-up warnings of SpringDoc, the one `WARN` line (20:01:42) is a response that
+could no longer be written.
+
+The booking gate benchmark ran after this (20:34 to 20:36, CPU mean 1,969 MHz); its result is in
+[benchmarks.md](benchmarks.md#booking-gate-on-the-real-flow).

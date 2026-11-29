@@ -3,6 +3,8 @@
 # while p95 stays under 500 ms and under 1% of requests fail. Method and results: docs/benchmarks.md.
 #
 #   loadtest/run.sh [smoke|read|book|mixed|users|all]      (default: all; needs Docker, k6, openssl, jq, curl)
+#   loadtest/run.sh rush             as concurrency, with the traffic of rush.js: real ticket limit, seats people fight
+#       over, seat maps, resent requests and a past of HISTORY orders (200000)
 #   loadtest/run.sh concurrency      highest request rate and most requests open at once, 70% reads and 30% bookings;
 #       knobs: LEVELS="10 25 ..." ROUNDS LEVEL_SECONDS BOOK_SHARE WARM_MIN WARM_MAX
 #       SEATED_SHARE=0.5 makes half of the bookings take a numbered seat (default 0: standing tickets only);
@@ -24,7 +26,15 @@ fi
 cd "$(dirname "$0")/.."
 
 OUT=target/loadtest
-USERS=${USERS:-5000}
+USERS=${USERS:-}
+HISTORY=${HISTORY:-200000}
+SCRIPT=script.js
+if [[ ${1:-} == rush ]]; then
+    SCRIPT=rush.js
+    SEATED_SHARE=${SEATED_SHARE:-0.5}
+    # the sale moves along the hall by a seat a request or so
+    HOT_SEATS=${HOT_SEATS:-1000000}
+fi
 RATES=${RATES:-100 200 400 800 1200 1600 2400 3200 4800}
 USER_LEVELS=${USER_LEVELS:-1000 2000 3000 5000}
 WARMUP=${WARMUP:-60}
@@ -40,6 +50,8 @@ HALL_EVENT=00000000-0000-4000-9000-000000000051
 SEATED_SHARE=${SEATED_SHARE:-0}
 HOT_SEATS=${HOT_SEATS:-$(awk -v s="$SEATED_SHARE" 'BEGIN {print (s > 0 ? 600000 : 0)}')}
 KIND_ROWS=
+RUSH_ROWS=
+FIRST_TOKEN=
 BASE_URL=
 K6_PID=
 export K6_NO_USAGE_REPORT=true
@@ -102,6 +114,8 @@ reset_stack() {
     save_logs
     compose down -v --remove-orphans >/dev/null 2>&1
     loadtest/tokens.sh "$OUT" "$USERS"
+    # read once: the file is large, and the metrics are sampled every second
+    FIRST_TOKEN=$(jq -r '.[0]' "$OUT/tokens.json")
     compose up -d >/dev/null 2>&1 || { compose logs --tail 50 >&2; die "the stack did not start"; }
 
     local ips ip
@@ -120,6 +134,7 @@ reset_stack() {
         wait_for "$BASE_URL"
     fi
     query -q -v users="$USERS" -v hot_seats="$HOT_SEATS" -f - <loadtest/seed.sql >/dev/null
+    if [[ $SCRIPT == rush.js ]]; then query -q -v history="$HISTORY" -f - <loadtest/seed-rush.sql >/dev/null; fi
 }
 
 # the first seat of the hall after every seat that an earlier run on this database has touched
@@ -141,8 +156,12 @@ run_k6() {
     rm -f "$summary"
     : >"$base.stats"
 
+    # the bookings of this run start with the customers after those that have been used
+    local buyers
+    buyers=$(query -c "select count(*) from orders where idempotency_key is not null")
     k6 run --quiet "${args[@]}" -e BASE_URL="$BASE_URL" -e TOKENS="$PWD/$OUT/tokens.json" \
-        -e SUMMARY="$PWD/$summary" loadtest/script.js >"$base.log" 2>&1 &
+        -e BUYER_BASE="$buyers" -e HOT_SEATS="$HOT_SEATS" \
+        -e SUMMARY="$PWD/$summary" "loadtest/$SCRIPT" >"$base.log" 2>&1 &
     K6_PID=$!
     local containers
     containers=$(compose ps -q)
@@ -168,7 +187,7 @@ run_k6() {
 # metric <instance's metrics URL> <name> <statistic>: one figure of that instance's own metrics; nothing when it cannot
 # be had within two seconds.
 metric() {
-    curl -sf --max-time 2 -H "Authorization: Bearer $(jq -r '.[0]' "$OUT/tokens.json")" "$1/actuator/metrics/$2" |
+    curl -sf --max-time 2 -H "Authorization: Bearer $FIRST_TOKEN" "$1/actuator/metrics/$2" |
         jq -r --arg s "$3" '.measurements[] | select(.statistic == $s) | .value' || true
 }
 
@@ -252,6 +271,7 @@ warm_up() {
 # every ticket taken from the hot zone belongs to a live order, and the other way round
 check_stock() {
     sleep 5
+    check_buyers
     local taken ordered
     read -r taken ordered <<<"$(query -c "
         select z.capacity - z.available_quantity,
@@ -265,6 +285,24 @@ check_stock() {
     record ""
     record "Stock check: $taken tickets taken from the hot zone, $ordered in orders."
     if ((HOT_SEATS)); then check_seats; fi
+}
+
+# how the orders are spread over the customers, and nobody above the event's limit
+check_buyers() {
+    local scans buyers most over
+    # read first: the queries of the checks scan the table themselves
+    scans=$(query -c "select seq_scan from pg_stat_user_tables where relname = 'order_items'")
+    read -r buyers most <<<"$(query -c "select count(*), coalesce(max(n), 0) from
+        (select count(*) as n from orders where idempotency_key is not null group by user_id) x")"
+    over=$(query -c "select count(*) from
+        (select o.user_id from orders o join order_items i on i.order_id = o.id join events e on e.id = o.event_id
+         where o.source = 'BOOKING' and o.status in ('PENDING_PAYMENT', 'PAID')
+         group by o.user_id, e.id, e.max_tickets_per_user
+         having sum(i.quantity) > e.max_tickets_per_user) x")
+    record ""
+    record "Customers: $buyers made orders in this stack, at most $most each; $over above an event's ticket limit."
+    record "Scans of the whole order_items table before these checks: $scans."
+    [[ $over == 0 ]] || die "TICKET LIMIT BROKEN: $over customers hold more tickets than an event allows"
 }
 
 # every held seat of the hall belongs to exactly one live order, and the other way round
@@ -391,6 +429,12 @@ level() {
         "\(if .pass then "good" elif .broken then "**broken**" else "slow" end) |"' "$summary")"
     SERVER_ROWS+="| $label | $clients | $(server_figures "$stats") | $(cpu_of "$stats" app) | $(cpu_of "$stats" database) | $(cpu_of "$stats" cache) | $(cpu_of "$stats" proxy) | $(awk '$1 == "k6" {cpu = $2} END {printf "%.0f%%", cpu}' "$stats") | $(awk '$1 == "k6" && $3 > max {max = $3} END {printf "%.0f MB", max / 1024}' "$stats") |"$'\n'
     KIND_ROWS+="$(jq -r --arg label "$label" '"| \($label) | \(.target) | \(.seatBookings) | \(.seatP95 | round) | \(.standingBookings) | \(.standingP95 | round) |"' "$summary")"$'\n'
+    if [[ $SCRIPT == rush.js ]]; then
+        RUSH_ROWS+="$(jq -r --arg label "$label" '
+            def share(a; b): if b > 0 then "\((a / b * 1000 | round) / 10)%" else "-" end;
+            "| \($label) | \(.target) | \(.seatMapP95 | round) | \(share(.seatRefused; .seatBookings)) | " +
+            "\(share(.limitRefused; .seatBookings + .standingBookings)) | \(.resends) | \(.replays) | \(.wrongAnswers) |"' "$summary")"$'\n'
+    fi
     jq -e .pass "$summary" >/dev/null
 }
 
@@ -422,6 +466,7 @@ concurrency_round() {
     warm_until_steady
     SERVER_ROWS=
     KIND_ROWS=
+    RUSH_ROWS=
     record ""
     record "| run | open requests | req/s | avg ms | p95 ms | p99 ms | read p95 | book p95 | failed | timeouts | req/s x avg | mark |"
     record "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|"
@@ -464,6 +509,14 @@ concurrency_round() {
         record "|---|--:|--:|--:|--:|--:|"
         record "${KIND_ROWS%$'\n'}"
     fi
+    if [[ $SCRIPT == rush.js ]]; then
+        record ""
+        record "Rush (shares of the seat bookings and of all bookings; a wrong answer counts as failed)."
+        record ""
+        record "| run | open requests | seat map p95 | seats refused | limit refused | resent | same order again | wrong answers |"
+        record "|---|--:|--:|--:|--:|--:|--:|--:|"
+        record "${RUSH_ROWS%$'\n'}"
+    fi
     check_stock
     record ""
     record "Requests answered by each instance since it started: $(requests_per_instance)."
@@ -483,7 +536,10 @@ concurrency_round() {
 concurrency() {
     record "- Traffic: $(awk -v b="$BOOK_SHARE" 'BEGIN {printf "%.0f%% reads, %.0f%% bookings", (1 - b) * 100, b * 100}'); every client sends its next request when the answer arrives; levels: $LEVELS; ${LEVEL_SECONDS}s each after 10s of arriving"
     record "- Marks: good = p95 < 500 ms and < 1% failed; broken = 1% or more failed (a request times out after 10 s)"
-    if ((HOT_SEATS)); then
+    if [[ $SCRIPT == rush.js ]]; then
+        record "- Rush (rush.js): $USERS customers booking in turn under the real ticket limit, 1 to 4 tickets an order, seats near the front of what is selling, reads include seat maps and own orders, 5% of bookings sent twice; $HISTORY old orders in the database"
+    fi
+    if ((HOT_SEATS)) && [[ $SCRIPT != rush.js ]]; then
         record "- Bookings: $(awk -v s="$SEATED_SHARE" 'BEGIN {printf "%.0f%% take one numbered seat, %.0f%% one standing ticket", s * 100, (1 - s) * 100}'); a hall of $HOT_SEATS seats is seeded"
     fi
     for ((ROUND = 1; ROUND <= ROUNDS; ROUND++)); do
@@ -515,12 +571,16 @@ smoke() {
 
 what=${1:-all}
 case $what in
-    smoke | read | book | mixed | users | all) ;;
-    concurrency) COMPOSE_EXTRA=loadtest/compose.metrics.yaml ;;
-    *) die "usage: loadtest/run.sh [smoke|read|book|mixed|users|concurrency|all]" ;;
+    smoke | read | book | mixed | users | all) USERS=${USERS:-5000} ;;
+    concurrency | rush)
+        COMPOSE_EXTRA=loadtest/compose.metrics.yaml
+        # enough that a customer has only a few orders at the end of a round
+        USERS=${USERS:-200000}
+        ;;
+    *) die "usage: loadtest/run.sh [smoke|read|book|mixed|users|concurrency|rush|all]" ;;
 esac
-[[ $what == concurrency ]] || ((!HOT_SEATS)) || die "SEATED_SHARE and HOT_SEATS work with the concurrency profile only"
-[[ $what == concurrency || $SEATED_SHARE == 0 ]] || die "SEATED_SHARE works with the concurrency profile only"
+[[ $what == concurrency || $what == rush ]] || ((!HOT_SEATS)) || die "SEATED_SHARE and HOT_SEATS work with concurrency and rush only"
+[[ $what == concurrency || $what == rush || $SEATED_SHARE == 0 ]] || die "SEATED_SHARE works with concurrency and rush only"
 for tool in docker k6 openssl jq curl basenc; do
     command -v "$tool" >/dev/null || die "$tool is not installed"
 done
@@ -535,14 +595,14 @@ record "# Load test, $(date '+%Y-%m-%d %H:%M')"
 record ""
 record "- Commit $(git rev-parse --short HEAD)$([[ -n $(git status --porcelain -- src pom.xml) ]] && echo ' with uncommitted changes in src or pom.xml')"
 record "- $(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo), $(nproc) threads; ${APP_REPLICAS:-1} x app ${APP_CPUS:-2} CPU / 2 GB$([[ -n $APP_REPLICAS ]] && echo " behind nginx ${PROXY_CPUS:-1} CPU"), PostgreSQL ${DB_CPUS:-2} CPU / 1 GB, Redis 1 CPU; pool ${POOL:-10}; virtual threads ${VIRTUAL_THREADS:-false}${JAVA_EXTRA:+; JVM $JAVA_EXTRA}"
-record "- $(k6 version | head -1 | awk '{print $1, $2}') on the same machine$([[ $what == concurrency ]] || echo '; pass = p95 < 500 ms, failed < 1%, dropped < 1%')"
+record "- $(k6 version | head -1 | awk '{print $1, $2}') on the same machine$([[ $what == concurrency || $what == rush ]] || echo '; pass = p95 < 500 ms, failed < 1%, dropped < 1%')"
 record "- Other containers running during the test: ${others:-none}"
 
 case $what in
     smoke) smoke ;;
     read | book | mixed) ladder "$what" ;;
     users) users_ladder ;;
-    concurrency) concurrency ;;
+    concurrency | rush) concurrency ;;
     all)
         ladder read
         ladder book

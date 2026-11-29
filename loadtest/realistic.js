@@ -1,7 +1,8 @@
 // "Sale day": people behaving like buyers and bidders for MINUTES minutes. Started by soak.sh.
 //
-// Shoppers (a crowd that grows, spikes when the hot concert opens, then stays): log in, browse, most leave, the rest
-// pick seats or standing tickets, book, pay (or give up, or get declined), then look at their tickets.
+// Shoppers: some come and go all along: log in, browse, many leave, the rest pick seats or standing tickets, book, pay
+// (or give up, or get declined), then look at their tickets. A crowd arrives before the hot concert opens, logs in,
+// waits on its page and goes for it within seconds of the opening. Nobody gets more than the event's ticket limit.
 // Bidders (a steady group): watch an auction, outbid each other up to a budget, pay when they win.
 // "VNPAY" is played by this script: it signs the callback with the load test's own secret and calls the IPN.
 //
@@ -15,14 +16,17 @@ import { Counter } from 'k6/metrics';
 const BASE_URL = __ENV.BASE_URL;
 const MINUTES = Number(__ENV.MINUTES || 30);
 const BASE = Number(__ENV.BASE || 300);
-const PEAK = Number(__ENV.PEAK || 1000);
+const PEAK = Number(__ENV.PEAK || 3000);
 const BIDDERS = Number(__ENV.BIDDERS || 150);
 const PASSWORD = 'LoadTest123!';
 const SECRET = 'loadtest-only-secret';
 const SECONDS = Math.round(MINUTES * 60);
-// the sale of the hot concert opens a tenth into the run (soak.sh seeds the same moment)
-const OPENS = Math.round(SECONDS * 0.1);
-const SPIKE = Math.max(30, Math.round(SECONDS / 30));
+// the sale of the hot concert opens a fifth into the run (soak.sh seeds the same moment)
+const OPENS = Math.round(SECONDS * 0.2);
+// the crowd arrives between these two, and then goes for the tickets within RUSH seconds of the opening
+const CROWD_FROM = Math.round(SECONDS * 0.05);
+const CROWD_IN = Math.round(SECONDS * 0.19);
+const RUSH = 10;
 
 const eventId = (n) => `00000000-0000-4000-9000-${String(n).padStart(12, '0')}`;
 const HOT = eventId(1);
@@ -51,12 +55,12 @@ export const options = {
             exec: 'shopper',
             startVUs: 0,
             stages: [
-                stage(0, at(0.07), BASE),                     // people arrive
-                stage(at(0.07), OPENS, BASE),                 // waiting for the sale
-                stage(OPENS, OPENS + SPIKE, PEAK),            // it opens
-                stage(OPENS + SPIKE, at(0.33), PEAK),         // the rush
-                stage(at(0.33), at(0.36), BASE),              // it calms down
-                stage(at(0.36), at(0.93), BASE),              // the long tail
+                stage(0, at(0.04), BASE),                     // the everyday visitors
+                stage(at(0.04), CROWD_FROM, BASE),
+                stage(CROWD_FROM, CROWD_IN, PEAK),            // the crowd arrives to wait
+                stage(CROWD_IN, at(0.4), PEAK),               // it opens, the rush
+                stage(at(0.4), at(0.43), BASE),               // it calms down
+                stage(at(0.43), at(0.93), BASE),              // the long tail
                 stage(at(0.93), SECONDS, 0),
             ],
             gracefulRampDown: '30s',
@@ -79,7 +83,7 @@ export const options = {
 
 // ---- what happened, in business terms ----------------------------------------------------------------------------
 const count = {};
-for (const name of ['unexpected', 'bookings', 'seat_conflicts', 'sold_out', 'not_on_sale', 'abandoned',
+for (const name of ['unexpected', 'bookings', 'seat_conflicts', 'sold_out', 'limit_refusals', 'not_on_sale', 'abandoned',
     'payments_ok', 'payments_declined', 'duplicate_ipn_answered_02', 'paid_but_not_applied', 'bids_accepted',
     'bids_outbid', 'bids_too_late', 'auction_orders_paid', 'auction_orders_ignored']) {
     count[name] = new Counter(name);
@@ -93,6 +97,7 @@ let complaints = 0;
 const budgets = {};
 const myLastBid = {};
 const decidedOrders = {};
+let visited = false;
 
 const between = (low, high) => low + Math.random() * (high - low);
 const think = (low, high) => sleep(between(low, high));
@@ -226,7 +231,7 @@ function pay(orderCode) {
 
 // ---- shoppers ----------------------------------------------------------------------------------------------------
 
-function chooseTickets(event, zone) {
+function chooseTickets(event, zone, hurried) {
     if (zone.zoneType !== 'SEATED') {
         const r = Math.random();
         return { eventPublicId: event, zonePublicId: zone.publicId, quantity: r < 0.45 ? 1 : r < 0.85 ? 2 : r < 0.95 ? 3 : 4 };
@@ -234,7 +239,7 @@ function chooseTickets(event, zone) {
     const map = call('seat-map', 'GET', `/api/v1/events/${event}/zones/${zone.publicId}/seats`, { parse: true });
     const free = (map.json || []).filter((seat) => seat.status === 'AVAILABLE');
     if (!free.length) return null;
-    think(3, 10);                                       // looking at the seat map
+    if (hurried) think(0.5, 2); else think(3, 10);      // looking at the seat map
     // front rows are wanted most, so people collide there
     const first = Math.floor(Math.random() * Math.random() * free.length);
     const wanted = chance(0.55) ? 2 : 1;
@@ -244,19 +249,30 @@ function chooseTickets(event, zone) {
     };
 }
 
+const secondsIn = () => exec.instance.currentTestRunDuration / 1000;
+
 export function shopper() {
+    // someone who shows up before the opening is there for the hot concert
+    const waits = !visited && secondsIn() >= CROWD_FROM && secondsIn() < OPENS;
+    visited = true;
     if (!signedIn()) {
         think(3, 8);
         return;
     }
-    call('event-list', 'GET', '/api/v1/events?page=0&size=20');
-    think(2, 6);
-    const event = chance(0.7) ? HOT : eventId(2 + Math.floor(Math.random() * 19));
+    if (waits) {
+        call('event-detail', 'GET', `/api/v1/events/${HOT}`);
+        sleep(Math.max(0, OPENS - secondsIn()) + between(0, RUSH));
+        if (!signedIn()) return;
+    } else {
+        call('event-list', 'GET', '/api/v1/events?page=0&size=20');
+        think(2, 6);
+    }
+    const event = waits || chance(0.7) ? HOT : eventId(2 + Math.floor(Math.random() * 19));
     const detail = call('event-detail', 'GET', `/api/v1/events/${event}`, { parse: true });
     if (detail.status !== 200) return;
-    think(3, 8);
+    if (waits) think(0.2, 1); else think(3, 8);
 
-    if (chance(0.45)) {                                 // only looking
+    if (!waits && chance(0.45)) {                       // only looking
         think(5, 15);
         return;
     }
@@ -270,12 +286,14 @@ export function shopper() {
     let orderCode = null;
     for (let attempt = 0; attempt < 3 && !orderCode; attempt++) {
         if (!signedIn()) return;
-        const body = chooseTickets(event, open[Math.floor(Math.random() * open.length)]);
+        const body = chooseTickets(event, open[Math.floor(Math.random() * open.length)], waits);
         if (!body) {
             count.sold_out.add(1);
             break;
         }
-        if (body.quantity) think(2, 6);
+        if (body.quantity) {
+            if (waits) think(0.3, 1.5); else think(2, 6);
+        }
         const booked = call('book', 'POST', '/api/v1/orders',
             { body, headers: key(), expected: [201, 409], parse: true });
         const code = booked.json ? booked.json.code : null;
@@ -285,6 +303,9 @@ export function shopper() {
         } else if (code === 'SEAT_UNAVAILABLE') {
             count.seat_conflicts.add(1);
             think(1, 4);
+        } else if (code === 'TICKET_LIMIT_EXCEEDED') {  // wants more than one customer may have
+            count.limit_refusals.add(1);
+            break;
         } else if (code === 'ZONE_SOLD_OUT') {
             count.sold_out.add(1);
             break;

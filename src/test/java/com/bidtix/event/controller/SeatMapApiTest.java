@@ -47,6 +47,22 @@ class SeatMapApiTest extends ApiTest {
     }
 
     @Test
+    void anEventThatDoesNotExist_isNotFound() throws Exception {
+        UUID zone = Catalog.seatedZone(jdbc, Catalog.event(jdbc, user("ORGANIZER"), "PUBLISHED"), 1);
+
+        mvc.perform(get(SEATS, UUID.randomUUID(), zone).with(as(user("CUSTOMER"), "CUSTOMER")))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("EVENT_NOTFOUND"));
+    }
+
+    @Test
+    void aStrangerAskingADraftForAZoneItDoesNotHave_learnsOnlyThatTheEventIsNotFound() throws Exception {
+        UUID draft = Catalog.event(jdbc, user("ORGANIZER"), "DRAFT");
+
+        mvc.perform(get(SEATS, draft, UUID.randomUUID()).with(as(user("CUSTOMER"), "CUSTOMER")))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("EVENT_NOTFOUND"));
+    }
+
+    @Test
     void aStandingZone_hasNoSeatMap() throws Exception {
         UUID event = Catalog.event(jdbc, user("ORGANIZER"), "PUBLISHED");
         UUID zone = Catalog.standingZone(jdbc, event, 10, 10);

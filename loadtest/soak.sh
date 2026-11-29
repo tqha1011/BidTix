@@ -4,7 +4,7 @@
 #
 #   loadtest/soak.sh        (needs Docker, k6, openssl, jq, curl)
 #
-# Knobs (environment): MINUTES (30), BASE and PEAK shoppers (300, 1000), BIDDERS (150), POOL, APP_CPUS, DB_CPUS,
+# Knobs (environment): MINUTES (30), BASE and PEAK shoppers (300, 3000), BIDDERS (150), POOL, APP_CPUS, DB_CPUS,
 # KEEP=1 leaves the stack running afterwards.
 set -euo pipefail
 
@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 
 MINUTES=${MINUTES:-30}
 BASE=${BASE:-300}
-PEAK=${PEAK:-1000}
+PEAK=${PEAK:-3000}
 BIDDERS=${BIDDERS:-150}
 USERS=${USERS:-5000}
 SETTLE=${SETTLE:-90}
@@ -110,7 +110,12 @@ invariants() {
       ('an unpaid order 12 minutes past its deadline', (select count(*) from orders
           where status = 'PENDING_PAYMENT' and expires_at < now() - interval '12 minutes')),
       ('a stored payment callback that was not processed', (select count(*) from payment_webhook_events
-          where processed_at is null))
+          where processed_at is null)),
+      ('a customer with more tickets than the event allows', (select count(*) from
+          (select 1 from orders o join order_items i on i.order_id = o.id join events e on e.id = o.event_id
+            where o.source = 'BOOKING' and o.status in ('PENDING_PAYMENT', 'PAID')
+            group by o.user_id, e.id, e.max_tickets_per_user
+            having sum(i.quantity) > e.max_tickets_per_user) x))
     ) as c(what, found)"
 }
 
@@ -120,7 +125,7 @@ write_report() {
     out ""
     out "- Commit $(git rev-parse --short HEAD); $(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo), $(nproc) threads"
     out "- app ${APP_CPUS:-2} CPU / 2 GB, PostgreSQL ${DB_CPUS:-2} CPU / 1 GB, Redis 1 CPU, pool ${POOL:-10}; k6 on the same machine"
-    out "- $MINUTES minutes; shoppers $BASE, peak $PEAK when the sale opens at minute $(awk "BEGIN {printf \"%.1f\", $MINUTES / 10}"); $BIDDERS bidders"
+    out "- $MINUTES minutes; shoppers $BASE, peak $PEAK waiting for the sale that opens at minute $(awk "BEGIN {printf \"%.1f\", $MINUTES / 5}"); $BIDDERS bidders"
 
     out ""
     out "## Minute by minute"
@@ -166,6 +171,7 @@ write_report() {
     out "|---|--:|"
     local name
     for name in bookings payments_ok payments_declined duplicate_ipn_answered_02 abandoned seat_conflicts sold_out \
+        limit_refusals \
         not_on_sale bids_accepted bids_outbid bids_too_late auction_orders_paid auction_orders_ignored \
         paid_but_not_applied unexpected; do
         out "| ${name//_/ } | $(jq -r --arg n "$name" '.metrics[$n].values.count // 0' "$summary") |"
@@ -232,7 +238,7 @@ for attempt in $(seq 120); do
     if [[ $attempt == 120 ]]; then die "the application did not start"; fi
     sleep 1
 done
-query -q -v users="$USERS" -v open_in="$((MINUTES * 60 / 10))" -f - <loadtest/seed-realistic.sql >/dev/null
+query -q -v users="$USERS" -v open_in="$((MINUTES * 60 / 5))" -f - <loadtest/seed-realistic.sql >/dev/null
 
 say "sale day: $MINUTES minutes"
 k6 run --quiet -e BASE_URL="$BASE_URL" -e SUMMARY="$PWD/$OUT/summary.json" -e MINUTES="$MINUTES" -e BASE="$BASE" \

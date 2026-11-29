@@ -1,6 +1,7 @@
 package com.bidtix.event.infrastructure;
 
 import com.bidtix.event.domain.Seat;
+import com.bidtix.event.dtos.SeatResponse;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -105,7 +106,9 @@ public interface SeatRepository extends JpaRepository<Seat, Long> {
     List<ZoneSeats> countAvailableByEventId(Long eventId);
 
     /** All seats of a zone, as a seat map shows them: by row, then seat number. */
-    List<Seat> findByZoneIdOrderByRowLabelAscSeatNumberAsc(Long zoneId);
+    @Query("select new com.bidtix.event.dtos.SeatResponse(s.publicId, s.rowLabel, s.seatNumber, s.status) " +
+            "from Seat s where s.zone.id = :zoneId order by s.rowLabel asc, s.seatNumber asc")
+    List<SeatResponse> findSeatMapByZoneId(Long zoneId);
 
     /** Removes every seat of the event's zones; for deleting a draft. */
     @Modifying
