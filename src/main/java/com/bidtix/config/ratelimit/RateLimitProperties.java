@@ -35,7 +35,7 @@ public record RateLimitProperties(
      * One policy. Only the fields of its {@code algorithm} are used (and checked):
      * <pre>
      * login:        { limit: 5, window: 1m, fail-open: false }                                    # fixed window
-     * default-user: { algorithm: token-bucket, capacity: 15, refill-tokens: 3, refill-every: 10s } # token bucket
+     * default-user: { algorithm: token-bucket, capacity: 60, refill-tokens: 10, refill-every: 5s } # token bucket
      * </pre>
      *
      * @param limit        FIXED_WINDOW: requests allowed per window
