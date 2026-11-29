@@ -28,8 +28,8 @@ Five things that break a client if missed:
    tabs) are treated as theft: **every session of that user is revoked**.
 3. **No `Authorization` header on `/api/v1/auth/**`.** An expired or bad token there is answered `401` even on public
    routes.
-4. **Tight rate limit: 15 requests at once, then 3 every 10 seconds (18 a minute) per user**, across almost all routes.
-   Poll sparingly and do not fetch the same thing twice.
+4. **A rate limit per user: 60 requests at once, then 10 every 5 seconds (120 a minute)**, shared by almost all routes
+   and all tabs. Poll with care.
 5. **Three `POST` routes need an `Idempotency-Key` header** (booking, paying, bidding), and check-in needs one per scan.
 
 ## Run the backend
@@ -97,7 +97,7 @@ The order of each list is fixed and stated with the route; there is no sort para
 
 | Who and what | Limit | Counted per |
 |---|---|---|
-| any route not listed below, with a token | bucket of 15, refilled by 3 every 10 s | user |
+| any route not listed below, with a token | bucket of 60, refilled by 10 every 5 s | user |
 | `POST /auth/login` | 5 a minute | IP address |
 | `POST /auth/register` | 3 a minute | IP address |
 | `POST /events/{id}/check-ins` | bucket of 60, refilled by 10 every second | organizer |
@@ -109,8 +109,8 @@ Answers carry `X-RateLimit-Limit` and `X-RateLimit-Remaining`. Over the limit: `
 What this means for a client:
 
 - Cache venues and event data; load a venue once, not once per event card.
-- One screen must not need more than about 10 calls.
-- Poll at 5 seconds or slower, one resource at a time, and stop when the tab is hidden ([auction.md](auction.md#polling)).
+- Do not make one call per row of a list.
+- Poll at 3 seconds or slower, and stop when the tab is hidden ([auction.md](auction.md#polling)).
 
 ### Idempotency-Key
 
@@ -145,6 +145,7 @@ Check-in has its own rule ([booking.md](booking.md#check-in)).
 | `POST /auth/login` | public | auth |
 | `POST /auth/refresh` | cookie | auth |
 | `POST /auth/logout` | cookie | auth |
+| `GET /me` | any | auth |
 | `GET /venues` | any | [event](event.md) |
 | `GET /venues/{publicId}` | any | event |
 | `POST /venues` | A | event |
@@ -187,11 +188,10 @@ Design around these; do not invent endpoints for them.
 
 | Missing | Do instead |
 |---|---|
-| "who am I" (`/me`) or a profile | read `sub` (user id) and `roles` from the access token; the name is in the register answer (and in booking and bid answers), so keep it if you need it |
-| password change or reset, creating organizers or admins | no screen for it |
+| editing a profile, password change or reset, creating organizers or admins | no screen for it; `GET /me` only reads |
 | search, filters or sorting of events | the list is published events that have not started, soonest first |
 | images for events or venues | use placeholders |
-| venue, zone or event names inside other answers | an event gives `venuePublicId` only; an auction gives ids only ([auction.md](auction.md#showing-an-auction)) |
+| the venue's name inside an event | an event gives `venuePublicId` only: load the venue list once and look it up |
 | cancelling an order | an unpaid order is released after its deadline |
 | an organizer's view of sales | ticket lists are for admins only |
 | an admin's list of all events | admins see the same published list as everyone |
@@ -202,7 +202,7 @@ Design around these; do not invent endpoints for them.
 
 | Role | Screen | Calls |
 |---|---|---|
-| everyone | login, register | `auth` |
+| everyone | login, register, current user | `auth` |
 | any | event list, event detail, seat map | `GET /events`, `GET /events/{id}`, `GET .../seats`, `GET /venues/{id}` |
 | customer | booking, payment, return page | `POST /orders`, `POST .../payments`, `GET /payments/vnpay/return` |
 | customer | my orders, my tickets with QR codes | `GET /orders`, `GET /tickets` |

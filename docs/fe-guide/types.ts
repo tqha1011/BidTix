@@ -53,6 +53,7 @@ export interface ProblemDetail {
 
 export interface RegisterRequest { email: string; password: string; fullName: string }
 export interface RegisterResponse { id: UUID; email: string; fullName: string; role: UserRole }
+export type MeResponse = RegisterResponse;
 export interface LoginRequest { email: string; password: string }
 export interface AccessTokenResponse { accessToken: string; tokenType: 'Bearer'; expiresIn: number }
 export interface AccessTokenClaims { iss: string; sub: UUID; aud: string; iat: number; exp: number; roles: UserRole[] }
@@ -236,8 +237,12 @@ export interface CreateAuctionRequest {
 export interface AuctionResponse {
   publicId: UUID;
   eventPublicId: UUID;
+  eventTitle: string;
   zonePublicId: UUID;
+  zoneName: string;
   seatPublicId: UUID | null;
+  rowLabel: string | null;
+  seatNumber: number | null;
   startPrice: Vnd;
   minIncrement: Vnd;
   currentPrice: Vnd | null;

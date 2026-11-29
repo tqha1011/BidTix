@@ -25,36 +25,33 @@ So show "ended, closing…" when `status` is `LIVE` and `endsAt` is past, and di
 
 ```json
 {
-  "publicId": "d0b8227c-9e62-47f2-b08e-ce766b8f9373",
-  "eventPublicId": "bc8bdb06-1c00-4cf4-843a-37b6597df814",
-  "zonePublicId": "6a44649d-ba4c-4158-a906-d04add6875c4",
-  "seatPublicId": "de0abbcb-420f-4e0f-bafc-8be99a5402d3",
+  "publicId": "5c26ed8e-568b-4e02-8038-89264c9543dc",
+  "eventPublicId": "ccef1d98-2b85-4613-9e6a-92cd7d2d20cb",
+  "eventTitle": "Live in Saigon 2026",
+  "zonePublicId": "71d6b86c-143c-4b22-9f05-512819e7f961",
+  "zoneName": "VIP",
+  "seatPublicId": "c32920b5-9851-4c68-af8e-6b76ea4d66fe",
+  "rowLabel": "B",
+  "seatNumber": 1,
   "startPrice": 2000000,
   "minIncrement": 100000,
   "currentPrice": null,
   "bidCount": 0,
-  "startsAt": "2026-11-29T15:10:35Z",
-  "endsAt": "2026-11-29T15:11:51Z",
+  "startsAt": "2026-11-29T15:45:06Z",
+  "endsAt": "2026-11-29T15:46:22Z",
   "antiSnipeWindowSec": 0,
   "extensionSec": 0,
   "status": "SCHEDULED"
 }
 ```
 
-- `seatPublicId` is `null` for a standing ticket. `currentPrice` is `null` before the first bid.
+- `eventTitle`, `zoneName`, `rowLabel` and `seatNumber` name what is sold, so no other call is needed to show it.
+- `seatPublicId`, `rowLabel` and `seatNumber` are `null` for a standing ticket. `currentPrice` is `null` before the first
+  bid.
 - **Smallest accepted bid:** `currentPrice === null ? startPrice : currentPrice + minIncrement`.
 - **`endsAt` can move.** A bid in the last `antiSnipeWindowSec` seconds pushes the end later by `extensionSec` seconds.
   Always count down to the latest `endsAt` you have read.
 - The reserve price is never sent, and nothing says whether it has been reached.
-
-### Showing an auction
-
-The object holds ids only. For names:
-
-1. `GET /events/{eventPublicId}` gives the event title and the zone's name.
-2. `GET /events/{eventPublicId}/zones/{zonePublicId}/seats` gives the row and number of `seatPublicId` (seated zones).
-
-Fetch once per event and zone and cache it; both count against the rate limit.
 
 ---
 
@@ -144,12 +141,12 @@ A bid cannot be withdrawn: ask for confirmation.
 
 ## Polling
 
-There is no push. With 18 requests a minute for everything a user does:
+There is no push. A user has 120 requests a minute for everything, shared by their tabs:
 
-- poll `GET /auctions/{id}` only, every 5 seconds while `LIVE` (12 a minute), every 15 seconds or more while
-  `SCHEDULED` or `AWAITING_PAYMENT`;
-- fetch the leaderboard or history only when `bidCount` has changed, and read both only if both are visible;
-- poll one auction at a time, never every card of a list;
+- in the auction room, poll `GET /auctions/{id}` every 3 seconds while `LIVE` (20 a minute), every 15 seconds or more
+  while `SCHEDULED` or `AWAITING_PAYMENT`;
+- fetch the leaderboard or history when `bidCount` has changed, not on a timer;
+- refresh a list as one call every 10 seconds or slower, never one call per card;
 - stop when the tab is hidden, and after `SETTLED`, `FAILED` or `CANCELLED`;
 - on `429`, pause for `Retry-After`;
 - run the countdown in the browser. There is no server-time route; the `Date` response header can correct a wrong clock.

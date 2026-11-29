@@ -1,6 +1,7 @@
 # Auth module
 
-All four routes are under `/api/v1/auth`. **Send no `Authorization` header to them.**
+Four routes under `/api/v1/auth` (**send no `Authorization` header to them**) and `GET /api/v1/me`, which needs the
+token.
 
 ## How a session works
 
@@ -29,7 +30,8 @@ The payload (base64url) tells who is logged in. Use it for what to show; the ser
   "iat": 1795965176, "exp": 1795965476, "roles": ["CUSTOMER"] }
 ```
 
-`sub` is the user's public id; `roles` holds exactly one of `CUSTOMER`, `ORGANIZER`, `ADMIN`.
+`sub` is the user's public id; `roles` holds exactly one of `CUSTOMER`, `ORGANIZER`, `ADMIN`. The token holds no name or
+email: ask [`GET /me`](#get-apiv1me).
 
 ---
 
@@ -102,3 +104,20 @@ No body. Ends this session and clears the cookie.
 
 **204**, always, even when the cookie was already invalid. Drop the access token as well: it stays valid until it
 expires.
+
+## GET /api/v1/me
+
+Any logged-in user, with the `Authorization` header. The caller's own account; call it once after login or after
+restoring a session.
+
+**200**
+
+```json
+{ "id": "1a221494-5184-4f0e-a633-bc97f2b6bd09", "email": "alice@example.com",
+  "fullName": "Alice Nguyen", "role": "CUSTOMER" }
+```
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | no token, or an expired one |
+| 404 | `USER_NOTFOUND` | the account of the token no longer exists: log out |
