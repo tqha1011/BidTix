@@ -10,11 +10,13 @@ import com.bidtix.payment.service.PayableOrders;
 import com.bidtix.support.OrderPayments;
 import com.bidtix.support.PostgresIntegrationTest;
 import jakarta.persistence.EntityManager;
+import org.awaitility.core.ThrowingRunnable;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -25,11 +27,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /**
  * The job that cleans up the orders of a cancelled event: unpaid booking orders are cancelled and give their stock back,
  * paid orders are cancelled with their tickets and their money is marked for refund. The scheduled run of the same job
- * also works on the shared database, so every assertion is about a state that stays true whoever got there.
+ * also works on the shared database, so every assertion is about a state that stays true whoever got there, and is made
+ * only after that run has committed ({@code runJob}).
  */
 class CancelledEventOrderJobTest extends PostgresIntegrationTest {
 
@@ -48,7 +52,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         String code = bookQuantity(f, f.userIds().get(0), 3);
         cancelEvent(f);
 
-        job.cancelOrdersOfCancelledEvents();
+        runJob(f);
 
         assertThat(statusOf(code)).isEqualTo("CANCELLED");
         assertThat(available(f)).isEqualTo(10);
@@ -62,7 +66,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         String code = bookSeats(f, f.userIds().get(0), a, b);
         cancelEvent(f);
 
-        job.cancelOrdersOfCancelledEvents();
+        runJob(f);
 
         assertThat(statusOf(code)).isEqualTo("CANCELLED");
         for (UUID seat : List.of(a, b)) {
@@ -79,7 +83,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
                 UUID.randomUUID().toString().replace("-", ""), code);
         cancelEvent(f);
 
-        job.cancelOrdersOfCancelledEvents();
+        runJob(f);
 
         assertThat(statusOf(code)).isEqualTo("CANCELLED");
     }
@@ -115,7 +119,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         String code = paidQuantity(f, 2);
         cancelEvent(f);
 
-        job.cancelOrdersOfCancelledEvents();
+        runJob(f);
 
         assertThat(statusOf(code)).isEqualTo("CANCELLED");   // although its payment deadline is still ahead
         assertThat(ticketStatuses(code)).containsExactly("CANCELLED", "CANCELLED");
@@ -133,7 +137,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         pay(code);
         cancelEvent(f);
 
-        job.cancelOrdersOfCancelledEvents();
+        runJob(f);
 
         assertThat(statusOf(code)).isEqualTo("CANCELLED");
         assertThat(ticketStatuses(code)).containsExactly("CANCELLED");
@@ -152,7 +156,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         succeededPayment(code);
         cancelEvent(f);
 
-        job.cancelOrdersOfCancelledEvents();
+        runJob(f);
 
         assertThat(statusOf(code)).isEqualTo("CANCELLED");
         assertThat(ticketStatuses(code)).containsExactly("CANCELLED");
@@ -181,11 +185,11 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
 
         double failuresBefore = jobFailures(meters, "cancelled_event_orders");
 
-        job.cancelOrdersOfCancelledEvents();
+        runJobUntil(() -> {
+            assertThat(jobFailures(meters, "cancelled_event_orders")).as("the failed item is counted").isGreaterThan(failuresBefore);
+            assertThat(statusOf(good)).isEqualTo("CANCELLED");
+        });
 
-        assertThat(jobFailures(meters, "cancelled_event_orders")).as("the failed item is counted").isGreaterThan(failuresBefore);
-
-        assertThat(statusOf(good)).isEqualTo("CANCELLED");
         assertThat(statusOf(broken)).as("rolled back, retried on the next run").isEqualTo("PAID");
         assertThat(ticketStatuses(broken)).containsExactly("VALID");
         stopRetrying(broken);
@@ -216,7 +220,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         }
         cancelEvent(f);
 
-        runJobsAtOnce(4);
+        runJobsAtOnce(f, 4);
 
         for (String code : codes) {
             assertThat(statusOf(code)).isEqualTo("CANCELLED");
@@ -233,7 +237,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         String booking = insertUnpaidOrder(f, "BOOKING", f.zoneDbId());
         cancelEvent(f);
 
-        job.cancelOrdersOfCancelledEvents();
+        runJob(f);
 
         assertThat(statusOf(auction)).isEqualTo("PENDING_PAYMENT");
         assertThat(statusOf(booking)).isEqualTo("CANCELLED");
@@ -253,12 +257,12 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
 
         double failuresBefore = jobFailures(meters, "cancelled_event_orders");
 
-        job.cancelOrdersOfCancelledEvents();
+        runJobUntil(() -> {
+            assertThat(jobFailures(meters, "cancelled_event_orders")).as("the failed item is counted").isGreaterThan(failuresBefore);
+            assertThat(statusOf(first)).isEqualTo("CANCELLED");
+            assertThat(statusOf(last)).isEqualTo("CANCELLED");
+        });
 
-        assertThat(jobFailures(meters, "cancelled_event_orders")).as("the failed item is counted").isGreaterThan(failuresBefore);
-
-        assertThat(statusOf(first)).isEqualTo("CANCELLED");
-        assertThat(statusOf(last)).isEqualTo("CANCELLED");
         assertThat(statusOf(broken)).as("rolled back, retried on the next run").isEqualTo("PENDING_PAYMENT");
         assertThat(available(f)).isEqualTo(10);
         // otherwise the scheduled job keeps failing on it for as long as the tests run
@@ -274,7 +278,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         }
         cancelEvent(f);
 
-        job.cancelOrdersOfCancelledEvents();
+        runJob(f);
 
         assertThat(jdbc.queryForObject("select count(*) from orders where event_id = "
                 + "(select id from events where public_id = ?) and status = 'CANCELLED'", Integer.class, f.eventId()))
@@ -292,10 +296,13 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         gateway.setSeatFlagged(f.seatedZoneId(), List.of(seat));
         cancelEvent(f);
 
-        job.cancelOrdersOfCancelledEvents();
+        runJob(f);
 
-        assertThat(gateway.mayTakeQuantity(f.zoneId(), 1)).isTrue();
-        assertThat(gateway.flaggedSeats(f.seatedZoneId(), List.of(seat))).isEmpty();
+        // another run clears the flags just after its commit; the wait stays well under the flags' lifetime of 3 s
+        await().atMost(Duration.ofSeconds(1)).untilAsserted(() -> {
+            assertThat(gateway.mayTakeQuantity(f.zoneId(), 1)).isTrue();
+            assertThat(gateway.flaggedSeats(f.seatedZoneId(), List.of(seat))).isEmpty();
+        });
     }
 
     @Test
@@ -309,7 +316,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         jdbc.update("update ticket_zones set available_quantity = available_quantity - 50 where id = ?", f.zoneDbId());
         cancelEvent(f);
 
-        runJobsAtOnce(4);
+        runJobsAtOnce(f, 4);
 
         assertThat(available(f)).isEqualTo(50);
     }
@@ -323,11 +330,12 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         String paid = paidQuantity(f, 1);
         cancelledAndAuctionsDone(f, 6);
 
-        job.cancelOrdersOfCancelledEvents();
+        runJob(f);
 
         assertThat(statusOf(unpaid)).isEqualTo("CANCELLED");
         assertThat(statusOf(paid)).isEqualTo("CANCELLED");
-        assertThat(ordersMarkedCleaned(f)).isTrue();
+        // when another run took the orders, that run marks the event, right after them
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> assertThat(ordersMarkedCleaned(f)).isTrue());
     }
 
     @Test
@@ -385,7 +393,33 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
         return GeneralAdmissionFixtures.create(em, tx, capacity, users);
     }
 
-    private void runJobsAtOnce(int jobs) throws Exception {
+    /**
+     * One run of the job, and the end of whatever other run was at work on this event's orders. The scheduled run shares
+     * the database: an order it holds is skipped here ({@code SKIP LOCKED}) and changes only when it commits.
+     */
+    private void runJob(Fixture f) {
+        job.cancelOrdersOfCancelledEvents();
+        waitForOtherRuns(f);
+    }
+
+    /** Returns once nobody holds an order of this event: locking them all waits for whoever does. */
+    private void waitForOtherRuns(Fixture f) {
+        tx.executeWithoutResult(status -> jdbc.queryForList("select o.id from orders o join events e on e.id = o.event_id "
+                + "where e.public_id = ? order by o.id for update of o", f.eventId()));
+    }
+
+    /**
+     * Runs the job until the assertions hold, for what another run can keep from this one for a moment: counting the
+     * failure of an order it holds, or the orders left between its failed batch and its one-by-one retries.
+     */
+    private void runJobUntil(ThrowingRunnable assertions) {
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            job.cancelOrdersOfCancelledEvents();
+            assertions.run();
+        });
+    }
+
+    private void runJobsAtOnce(Fixture f, int jobs) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(jobs);
         CountDownLatch start = new CountDownLatch(1);
         List<Future<?>> runs = new ArrayList<>();
@@ -401,6 +435,7 @@ class CancelledEventOrderJobTest extends PostgresIntegrationTest {
             run.get(60, TimeUnit.SECONDS);
         }
         pool.shutdown();
+        waitForOtherRuns(f);
     }
 
     /** A standing order paid through a VNPAY payment: PAID, its tickets issued, the payment SUCCEEDED. */
