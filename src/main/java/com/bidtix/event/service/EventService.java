@@ -6,7 +6,6 @@ import com.bidtix.config.exceptions.BusinessException;
 import com.bidtix.config.exceptions.ErrorCode;
 import com.bidtix.event.domain.Event;
 import com.bidtix.event.domain.EventStatus;
-import com.bidtix.event.domain.TicketZone;
 import com.bidtix.event.domain.ZoneType;
 import com.bidtix.event.domain.Venue;
 import com.bidtix.event.dtos.CreateEventRequest;
@@ -105,27 +104,36 @@ public class EventService {
      */
     @Transactional(readOnly = true)
     public List<SeatResponse> getSeats(UUID callerPublicId, UUID eventPublicId, UUID zonePublicId) {
-        Event event = findVisibleEvent(callerPublicId, eventPublicId);
-        TicketZone zone = ticketZoneRepository.findByPublicId(zonePublicId)
-                .filter(candidate -> candidate.getEvent().getId().equals(event.getId()))
-                .orElseThrow(() -> new BusinessException(ErrorCode.ZONE_NOTFOUND));
+        EventRepository.SeatMapZone zone = eventRepository.findSeatMapZone(eventPublicId, zonePublicId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.EVENT_NOTFOUND));
+        // before the zone is looked at: who may not see the event learns nothing about its zones
+        requireVisible(callerPublicId, zone.getStatus(), zone.getOrganizerId());
+        if (zone.getZoneId() == null) {
+            throw new BusinessException(ErrorCode.ZONE_NOTFOUND);
+        }
         if (zone.getZoneType() != ZoneType.SEATED) {
             throw invalid("A GENERAL_ADMISSION zone has no seats");
         }
-        return seatRepository.findByZoneIdOrderByRowLabelAscSeatNumberAsc(zone.getId()).stream()
-                .map(SeatResponse::from)
-                .toList();
+        return seatRepository.findSeatMapByZoneId(zone.getZoneId());
     }
 
-    /** The event if the caller may see it: published, or their own. Call it inside a transaction. */
+    /** The event if the caller may see it, see {@link #requireVisible}. Call it inside a transaction. */
     private Event findVisibleEvent(UUID callerPublicId, UUID eventPublicId) {
         Event event = eventRepository.findByPublicId(eventPublicId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.EVENT_NOTFOUND));
-        if (event.getStatus() != EventStatus.PUBLISHED && !userRepository.findByPublicId(callerPublicId)
-                .map(user -> user.getId().equals(event.getOrganizerId())).orElse(false)) {
+        requireVisible(callerPublicId, event.getStatus(), event.getOrganizerId());
+        return event;
+    }
+
+    /**
+     * A published event is seen by everybody, any other one by its organizer only: {@code EVENT_NOTFOUND} for the rest.
+     * The caller is looked up only when the event is not published.
+     */
+    private void requireVisible(UUID callerPublicId, EventStatus status, Long organizerId) {
+        if (status != EventStatus.PUBLISHED && !userRepository.findByPublicId(callerPublicId)
+                .map(user -> user.getId().equals(organizerId)).orElse(false)) {
             throw new BusinessException(ErrorCode.EVENT_NOTFOUND);
         }
-        return event;
     }
 
     /**

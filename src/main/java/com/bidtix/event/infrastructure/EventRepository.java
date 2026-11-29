@@ -3,6 +3,7 @@ package com.bidtix.event.infrastructure;
 import java.util.List;
 import com.bidtix.event.domain.Event;
 import com.bidtix.event.domain.EventStatus;
+import com.bidtix.event.domain.ZoneType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
@@ -19,6 +20,28 @@ import java.util.UUID;
 
 public interface EventRepository extends JpaRepository<Event, Long> {
     Optional<Event> findByPublicId(UUID publicId);
+
+    /**
+     * What the seat map has to know before it reads the seats, in one query. No row: there is no such event. A row
+     * without a zone id: the event has no such zone. The zone's conditions belong in {@code on}; in {@code where} the
+     * two cases would look the same.
+     */
+    @Query("select e.status as status, e.organizerId as organizerId, z.id as zoneId, z.zoneType as zoneType " +
+            "from Event e left join TicketZone z on z.event = e and z.publicId = :zonePublicId " +
+            "where e.publicId = :eventPublicId")
+    Optional<SeatMapZone> findSeatMapZone(@Param("eventPublicId") UUID eventPublicId,
+                                          @Param("zonePublicId") UUID zonePublicId);
+
+    /** The result of {@link #findSeatMapZone}; the zone's fields are {@code null} when the event has no such zone. */
+    interface SeatMapZone {
+        EventStatus getStatus();
+
+        Long getOrganizerId();
+
+        Long getZoneId();
+
+        ZoneType getZoneType();
+    }
 
     /**
      * Events with the given status that start after {@code after}. The venue is fetched in the same query:
