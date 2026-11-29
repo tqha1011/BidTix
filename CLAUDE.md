@@ -145,6 +145,9 @@ background job sets it (see `BookingGateRedisDownTest`).
 `compose.yaml` labels Redis `org.springframework.boot.ignore`: Spring Boot's Compose support would connect to it without
 the password, so keep the label while Redis has `requirepass`.
 
+`docs/fe-guide/` describes the API for clients. A change to a route, to a request or response field, to an error code or to
+a rate limit must update it, `types.ts` included.
+
 Swagger UI: `http://localhost:8080/swagger-ui/index.html` · OpenAPI: `/v3/api-docs`. Both are public,
 as are `/api/v1/auth/**`, the VNPAY callback routes `/api/v1/payments/vnpay/{ipn,return}`, `/actuator/health` (status only) and
 `/actuator/prometheus`; every other route needs a Bearer token.

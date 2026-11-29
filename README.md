@@ -571,6 +571,7 @@ Next:
 
 ## Documentation
 
+- [`docs/fe-guide/`](docs/fe-guide/README.md): the HTTP API for a front end, module by module, with TypeScript types
 - [`docs/database-schema.md`](docs/database-schema.md): tables, constraints and the concurrency strategy
 - [`docs/ADR/`](docs/ADR): architecture decision records
   - [ADR-0001](docs/ADR/0001-hold-seats-with-a-conditional-update.md): hold seats with a conditional UPDATE
