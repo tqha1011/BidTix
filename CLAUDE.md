@@ -115,7 +115,9 @@ seat-hold or payment flow).
 `make keys`, `make psql`, `make bench`, ...). `make bench` runs the slow anti-overselling benchmark
 ([`docs/benchmarks.md`](docs/benchmarks.md)); tests tagged `benchmark` are skipped by `make test`.
 
-`make load-test [PROFILE=smoke|read|book|mixed|users|concurrency|all]` (`loadtest/run.sh`) load tests the whole application over HTTP:
+`make load-test [PROFILE=smoke|read|book|mixed|users|concurrency|rush|all]` (`loadtest/run.sh`) load tests the whole application over HTTP
+(`rush` is the harsh one: real ticket limit, buyers fighting over seats, seat maps, resent requests, order history;
+`make load-campaign` runs it three times, then the sale day and the booking gate benchmark, about 2 hours unattended):
 it builds the `Dockerfile` image, runs its own compose stack (`loadtest/compose.yaml`, fresh database, fixed CPU limits),
 signs tokens with a throwaway key and drives k6. `make sale-day` (`loadtest/soak.sh`, `realistic.js`) runs 30 minutes of
 simulated buyers and bidders with real logins and self-signed IPN callbacks, then checks the data. Method and results:
