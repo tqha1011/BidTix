@@ -22,7 +22,8 @@ The goal is to get the hard backend problems right rather than to build a long f
 double-sold seats, no lost bids, safe client retries, short and correct transactions, and caching that never decides
 who gets a ticket.
 
-**Contents:** [Project summary](#project-summary) · [Architecture](#architecture) · [Data flows](#data-flows) ·
+**Contents:** [Project summary](#project-summary) · [Architecture](#architecture) · [Database](#database) ·
+[Data flows](#data-flows) ·
 [Engineering decisions](#engineering-decisions) · [Measured results](#measured-results) · [Testing](#testing) ·
 [Getting started](#getting-started) · [Limitations and roadmap](#limitations-and-roadmap) ·
 [Documentation](#documentation)
@@ -139,24 +140,24 @@ flowchart LR
 - **One error format:** RFC 9457 `ProblemDetail` with a stable error code, including errors raised inside security
   filters.
 
-Dependencies between the business modules go one way (an arrow means "uses"):
-
-```mermaid
-flowchart LR
-    auction --> booking
-    auction --> event
-    auction --> payment
-    booking --> event
-    booking --> payment
-    auth --> user
-    event --> user
-    booking --> user
-    auction --> user
-```
+Dependencies between the business modules go one way: `auction` uses `booking`, `event` and `payment`; `booking` uses
+`event` and `payment`; `auth`, `event`, `booking` and `auction` use `user`.
 
 Why a monolith: inventory, locking and transactions are easiest to get right, and to test, with one transactional
 database. Entities in different modules refer to each other by id only, which keeps a later split possible without
 paying for distributed transactions now.
+
+## Database
+
+Fifteen tables in one PostgreSQL database. In the diagram `*` marks a required column, and the lines in italics are
+partial unique indexes: rules the database itself keeps when requests race. Select the picture to open it full size.
+
+[![Entity-relationship diagram of the BidTix database](docs/images/database.svg)](docs/images/database.svg)
+
+`created_at`, `updated_at`, `version`, check constraints and plain indexes are left out; see
+[`docs/database-schema.md`](docs/database-schema.md) and the migrations. The source is
+[`docs/database.puml`](docs/database.puml) (PlantUML). After a migration, edit it and export the picture again with
+`java -jar plantuml.jar -tsvg -o images docs/database.puml`.
 
 ## Data flows
 
@@ -281,22 +282,17 @@ customer who paid in time.
 An organizer can cancel only more than 3 days before the start. The request only changes the event's status. The jobs look for cancelled events and undo what was sold, so a crash or a
 request that was still running is picked up by a later run.
 
-```mermaid
-flowchart LR
-    cancel["Organizer cancels<br/>event CANCELLED"]
-    auctions["Open auctions cancelled,<br/>offers expired,<br/>unpaid auction orders cancelled"]
-    unpaid["Unpaid booking orders cancelled,<br/>stock released"]
-    paid["Paid orders and tickets cancelled,<br/>payment REFUND_PENDING<br/>one transaction per order"]
-    refund["Refund job asks VNPAY"]
-    done["Event marked cleaned up,<br/>at least 5 minutes after the cancellation"]
-
-    cancel --> auctions --> done
-    cancel --> unpaid --> done
-    cancel --> paid --> done
-    paid --> refund
-```
+The jobs call off open auctions, cancel unpaid orders and give their stock back, and cancel paid orders with their
+tickets, one transaction per order, marking each payment for refund. An event is marked as cleaned up at least 5 minutes
+after the cancellation.
 
 ### Lifecycles
+
+**Order:** `PENDING_PAYMENT` → `PAID`, or `CANCELLED` when the deadline passes. Cancelling the event cancels both
+unpaid and paid orders.
+
+<details>
+<summary>State diagrams of a seat, an auction and a payment</summary>
 
 **Seat**
 
@@ -311,9 +307,6 @@ stateDiagram-v2
     RESERVED_FOR_AUCTION --> SOLD: winner pays
     RESERVED_FOR_AUCTION --> AVAILABLE: auction failed or cancelled
 ```
-
-**Order:** `PENDING_PAYMENT` → `PAID`, or `CANCELLED` when the deadline passes. Cancelling the event cancels both
-unpaid and paid orders.
 
 **Auction**
 
@@ -349,6 +342,8 @@ stateDiagram-v2
     SUCCEEDED --> REFUND_PENDING: event cancelled
     REFUND_PENDING --> REFUNDED: VNPAY confirms
 ```
+
+</details>
 
 ## Engineering decisions
 
