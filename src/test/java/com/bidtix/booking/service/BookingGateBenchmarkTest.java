@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Cost of the booking gate measured on the real flow ({@code BookingService.bookTicket}: validation, order insert,
- * stock update, mock payment, ticket issue), with the whole application, PostgreSQL and Redis in Docker.
+ * stock update; booking takes no payment), with the whole application, PostgreSQL and Redis in Docker.
  * Unlike {@code StrategyBenchmarkTest} (one SQL statement per strategy), the connection pool here is the one the
  * application uses, which is where a request refused before the transaction pays off.
  * <p>
@@ -41,14 +41,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@code =false}, writing {@code target/benchmark/booking-gate-on.md} and {@code booking-gate-off.md}.
  * Knobs: {@code -Dbench.threads=500 -Dbench.runs=3 -Dbench.scale=1}.
  * <p>
- * Every run checks the invariants (tickets issued = stock taken, orders = successes, one ticket for the hot seat)
+ * Every request has a buyer of its own: bookings of one user for one event wait for each other (the ticket limit), and
+ * that wait is not what this measures.
+ * <p>
+ * Every run checks the invariants (tickets ordered = stock taken, orders = successes, one order for the hot seat)
  * and counts <b>false rejections</b>: refused requests that would have fitted in the stock left at the end. Nothing
  * returns stock yet, so stock only ever shrinks and that number must be 0; it is what a gate can get wrong.
  */
 @Tag("benchmark")
 class BookingGateBenchmarkTest extends PostgresIntegrationTest {
-
-    private static final int USERS = 50;
 
     @Autowired BookingService bookingService;
     @Autowired BookingProperties properties;
@@ -108,7 +109,7 @@ class BookingGateBenchmarkTest extends PostgresIntegrationTest {
     // ---- one run -----------------------------------------------------------------------------------------------
 
     private Run execute(Scenario scenario, int threads) throws Exception {
-        Fixture f = GeneralAdmissionFixtures.create(em, tx, scenario.capacity(), USERS);
+        Fixture f = GeneralAdmissionFixtures.create(em, tx, scenario.capacity(), scenario.requests());
         UUID hotSeat = f.seatedSeatIds().get(0);
         Random random = new Random(42);
         int n = scenario.requests();
@@ -125,7 +126,7 @@ class BookingGateBenchmarkTest extends PostgresIntegrationTest {
         for (int i = 0; i < n; i++) {
             int index = i;
             futures.add(pool.submit(() -> {
-                UUID user = f.userIds().get(index % USERS);
+                UUID user = f.userIds().get(index);
                 BookingTicketRequest request = scenario.seated()
                         ? new BookingTicketRequest(f.eventId(), f.seatedZoneId(), List.of(hotSeat), null)
                         : new BookingTicketRequest(f.eventId(), f.zoneId(), null, quantity[index]);
@@ -191,19 +192,24 @@ class BookingGateBenchmarkTest extends PostgresIntegrationTest {
         String problem = "";
         int falseRejections = 0;
         if (scenario.seated()) {
-            int ticketsOnSeat = jdbc.queryForObject(
-                    "select count(*) from tickets t join seats s on s.id = t.seat_id where s.public_id = ?",
+            // the seat is held by an order, and only that order has a line for it
+            int ordersOfSeat = jdbc.queryForObject(
+                    "select count(*) from order_items i join seats s on s.id = i.seat_id where s.public_id = ?",
                     Integer.class, hotSeat);
-            if (sold != 1 || ticketsOnSeat != 1) {
-                problem = "hot seat: sold=" + sold + " ticketsOnSeat=" + ticketsOnSeat;
+            int holders = jdbc.queryForObject(
+                    "select count(*) from seats s join order_items i on i.seat_id = s.id "
+                            + "and i.order_id = s.held_by_order_id where s.public_id = ? and s.status = 'HELD'",
+                    Integer.class, hotSeat);
+            if (sold != 1 || ordersOfSeat != 1 || holders != 1) {
+                problem = "hot seat: sold=" + sold + " ordersOfSeat=" + ordersOfSeat + " holders=" + holders;
             }
         } else {
             int available = jdbc.queryForObject("select available_quantity from ticket_zones where id = ?",
                     Integer.class, f.zoneDbId());
-            int ticketsInDb = jdbc.queryForObject("select count(*) from tickets where zone_id = ?",
+            int ordered = jdbc.queryForObject("select coalesce(sum(quantity), 0) from order_items where zone_id = ?",
                     Integer.class, f.zoneDbId());
-            if (soldTickets != ticketsInDb || soldTickets != scenario.capacity() - available || available < 0) {
-                problem = "standing: promised=" + soldTickets + " ticketsInDb=" + ticketsInDb + " available=" + available;
+            if (soldTickets != ordered || soldTickets != scenario.capacity() - available || available < 0) {
+                problem = "standing: promised=" + soldTickets + " ordered=" + ordered + " available=" + available;
             }
             // Stock never comes back, so a refused request that fits in what is left at the end was refused wrongly.
             for (int i = 0; i < outcomes.length; i++) {
@@ -235,13 +241,13 @@ class BookingGateBenchmarkTest extends PostgresIntegrationTest {
         sb.append("### Booking flow, gate ").append(properties.gateEnabled() ? "ON" : "OFF").append("\n\n");
         sb.append("- Full application (`BookingService.bookTicket`), PostgreSQL ")
                 .append(jdbc.queryForObject("select version()", String.class).split(",")[0])
-                .append(" and Redis in Docker, mock payment\n");
+                .append(" and Redis in Docker; booking takes no payment\n");
         sb.append("- ").append(threads).append(" simulated users on platform threads, connection pool ").append(pool)
                 .append(", gate TTL ").append(properties.gateTtlSeconds()).append(" s, cores ")
                 .append(Runtime.getRuntime().availableProcessors()).append(", JVM ")
                 .append(System.getProperty("java.version")).append(", scale x").append(scale).append("\n");
         sb.append("- Per scenario: 1 warm-up run (discarded) + ").append(runs)
-                .append(" measured runs on a fresh zone; the row is the run with the median throughput\n\n");
+                .append(" measured runs on a fresh zone, one buyer per request; the row is the run with the median throughput\n\n");
         sb.append("| scenario | requests | sold | refused by DB | refused by gate | refused (seat) | errors | **false rejections** | ")
                 .append("ops/s | p50 ms | p95 ms | p99 ms | run s |\n");
         sb.append("|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|\n");
