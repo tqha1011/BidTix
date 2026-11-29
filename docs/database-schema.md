@@ -36,6 +36,7 @@ Version numbers are global across modules, so a new migration always takes the n
 | V24 | `booking` | `orders.idempotency_key`, partial unique `ux_orders_user_idempotency_key` (one order per user and key) |
 | V25 | `common` | `idx_idempotency_keys_expires_at` (deleting expired keys) |
 | V26 | `common` | `idempotency_keys.claim_token` (which run of a request holds the key) |
+| V27 | `booking` | `tickets.idempotency_key` (the scan that checked the ticket in) |
 
 ## Conventions
 
@@ -91,6 +92,8 @@ users ──< idempotency_keys
   for auction orders. It is written with the order, so it holds even when `idempotency_keys` no longer knows the key.
 - `order_items.unit_price` is a price snapshot. A seated item always has `quantity = 1`.
 - `tickets` exist only after a successful payment. `used_at` is set exactly when the status is `USED` (check-in).
+  `idempotency_key` is the `Idempotency-Key` of the scan that checked it in, written by the same `UPDATE`; it is only
+  read through its ticket, so it is neither unique nor indexed.
 
 **payment**
 - `UNIQUE (provider, provider_txn_id)`: a provider transaction maps to at most one payment.

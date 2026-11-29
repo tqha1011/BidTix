@@ -89,7 +89,12 @@ seat-hold or payment flow).
 > conditional UPDATE VALID to USED whose row count decides, so one QR code admits once. Only while the event is PUBLISHED,
 > from 2 hours before it starts until it ends (`CHECK_IN_NOT_OPEN`). A ticket of another event is `TICKET_NOT_FOUND`;
 > `TICKET_ALREADY_USED` carries `usedAt`. Keep the 2 hours shorter than the 3 days' cancellation notice, so no ticket is
-> USED when an event is cancelled. Rate limit policy `check-in`.
+> USED when an event is cancelled. Rate limit policy `check-in`. It needs an `Idempotency-Key` header, one per scan (400
+> without it), which the same `UPDATE` keeps on the ticket (`tickets.idempotency_key`): the same key on that ticket
+> within 2 minutes (`CheckInService.RESEND_WINDOW`) gets 200 again, anything else `TICKET_ALREADY_USED`. A scanner keeps
+> the key while the outcome is unknown (no answer, 5xx) and makes a new one otherwise. This route is deliberately not in
+> `bidtix.idempotency.paths`: the filter would answer a resend with 409 while the first runs, and for 2 minutes after a
+> crash. A key used for another ticket is not refused.
 > Neither refunds nor querydr answers about a payment have been seen to work against the VNPAY sandbox. Rate limits exist for login, register, the VNPAY callback and
 > logged-in callers; any other public route needs `@RateLimited` when it is added. Cache rule: whatever adds or removes events from the public list, or changes what it shows, (publish, update and cancel do) must evict
 > `CacheConfig.EVENTS`, and whatever changes a venue must evict `CacheConfig.VENUES` and `CacheConfig.VENUE_PAGES`
