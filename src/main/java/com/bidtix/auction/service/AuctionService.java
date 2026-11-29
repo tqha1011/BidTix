@@ -2,6 +2,7 @@ package com.bidtix.auction.service;
 
 import com.bidtix.auction.domain.Auction;
 import com.bidtix.auction.domain.AuctionStatus;
+import com.bidtix.auction.dtos.AuctionDetailResponse;
 import com.bidtix.auction.dtos.AuctionResponse;
 import com.bidtix.auction.dtos.BidHistoryResponse;
 import com.bidtix.auction.dtos.CreateAuctionRequest;
@@ -186,12 +187,27 @@ public class AuctionService {
     /** One auction, as the list shows it. */
     @Transactional(readOnly = true)
     public AuctionResponse getAuction(UUID auctionPublicId) {
-        Auction auction = findAuction(auctionPublicId);
+        return toResponse(findAuction(auctionPublicId));
+    }
+
+    private AuctionResponse toResponse(Auction auction) {
         UUID eventId = eventRepository.findById(auction.getEventId()).orElseThrow().getPublicId();
         UUID zoneId = zoneRepository.findById(auction.getZoneId()).orElseThrow().getPublicId();
         UUID seatId = auction.getSeatId() == null ? null
                 : seatRepository.findById(auction.getSeatId()).orElseThrow().getPublicId();
         return AuctionResponse.from(auction, eventId, zoneId, seatId);
+    }
+
+    /** One auction for the caller, who is also told whether they lead it. */
+    @Transactional(readOnly = true)
+    public AuctionDetailResponse getAuctionDetail(UUID viewerPublicId, UUID auctionPublicId) {
+        Auction auction = findAuction(auctionPublicId);
+        Long leadingBidderId = auction.getLeadingBidderId();
+        // nobody to compare with before the first bid
+        boolean leading = leadingBidderId != null && userRepository.findByPublicId(viewerPublicId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOTFOUND))
+                .getId().equals(leadingBidderId);
+        return new AuctionDetailResponse(toResponse(auction), leading);
     }
 
     /** The accepted bids of one auction, highest first. Bad paging values are corrected, as in the auction list. */

@@ -3,10 +3,12 @@ package com.bidtix.auction.controller;
 import com.bidtix.support.ApiTest;
 import com.bidtix.support.Catalog;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
 
 import java.util.UUID;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -29,6 +31,33 @@ class AuctionReadApiTest extends ApiTest {
                 .andExpect(jsonPath("$.startPrice").value(100000))
                 .andExpect(jsonPath("$.status").value("LIVE"))
                 .andExpect(jsonPath("$.reservePrice").doesNotExist());
+    }
+
+    /** Lets a client warn before a bidder outbids themselves, and tell a bidder whose answer got lost that it counted. */
+    @Test
+    void oneAuctionTellsTheCaller_andOnlyTheCaller_whetherTheyLead() throws Exception {
+        UUID organizer = user("ORGANIZER");
+        UUID event = Catalog.event(jdbc, organizer, "PUBLISHED");
+        UUID auction = auction(Catalog.standingZone(jdbc, event, 5, 4), null);
+        UUID an = user("CUSTOMER");
+        UUID binh = user("CUSTOMER");
+
+        expectLeading(auction, an, "CUSTOMER", false);   // nobody has bid yet
+
+        placeBid(auction, an, 100_000);
+        expectLeading(auction, an, "CUSTOMER", true);
+        expectLeading(auction, binh, "CUSTOMER", false);
+        expectLeading(auction, organizer, "ORGANIZER", false);
+
+        placeBid(auction, binh, 110_000);
+        expectLeading(auction, an, "CUSTOMER", false);
+        expectLeading(auction, binh, "CUSTOMER", true);
+
+        // the list is the same for everybody: it does not say
+        mvc.perform(get("/api/v1/auctions?eventPublicId={event}", event).with(as(binh, "CUSTOMER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].publicId").value(auction.toString()))
+                .andExpect(jsonPath("$.items[0].leading").doesNotExist());
     }
 
     @Test
@@ -58,6 +87,23 @@ class AuctionReadApiTest extends ApiTest {
                     .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("AUCTION_NOT_FOUND"));
             mvc.perform(get(path, UUID.randomUUID())).andExpect(status().isUnauthorized());
         }
+    }
+
+    /** The fields of the auction stay at the root of the answer, next to {@code leading}. */
+    private void expectLeading(UUID auction, UUID caller, String role, boolean leading) throws Exception {
+        mvc.perform(get("/api/v1/auctions/{id}", auction).with(as(caller, role)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.publicId").value(auction.toString()))
+                .andExpect(jsonPath("$.status").value("LIVE"))
+                .andExpect(jsonPath("$.leading").value(leading))
+                .andExpect(jsonPath("$.auction").doesNotExist());
+    }
+
+    private void placeBid(UUID auction, UUID bidder, long amount) throws Exception {
+        mvc.perform(post("/api/v1/auctions/{id}/bids", auction).with(as(bidder, "CUSTOMER"))
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"amount\":" + amount + "}"))
+                .andExpect(status().is2xxSuccessful());
     }
 
     private UUID auction(UUID zone, UUID seat) {
