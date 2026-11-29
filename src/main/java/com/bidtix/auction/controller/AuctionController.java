@@ -1,6 +1,7 @@
 package com.bidtix.auction.controller;
 
 import com.bidtix.auction.domain.AuctionStatus;
+import com.bidtix.auction.dtos.AuctionDetailResponse;
 import com.bidtix.auction.dtos.AuctionResponse;
 import com.bidtix.auction.dtos.BidHistoryResponse;
 import com.bidtix.auction.dtos.CreateAuctionRequest;
@@ -50,10 +51,10 @@ public class AuctionController {
         return auctionService.cancelAuction(CurrentUser.publicId(principal), auctionPublicId);
     }
 
-    /** One auction; 404 {@code AUCTION_NOT_FOUND}. */
+    /** One auction, and whether the caller leads it; 404 {@code AUCTION_NOT_FOUND}. */
     @GetMapping("/{auctionPublicId}")
-    public AuctionResponse get(@PathVariable UUID auctionPublicId) {
-        return auctionService.getAuction(auctionPublicId);
+    public AuctionDetailResponse get(@PathVariable UUID auctionPublicId, Principal principal) {
+        return auctionService.getAuctionDetail(CurrentUser.publicId(principal), auctionPublicId);
     }
 
     /** The accepted bids of one auction, highest first, with the bidders' names. */

@@ -57,8 +57,9 @@ seat-hold or payment flow).
 > removing zones, deleting and publishing lock the event row (`findByPublicIdForUpdate`). `GET /venues` (logged in),
 > `PUT`/`DELETE /venues/{id}` (ADMIN; `VENUE_IN_USE` while an event uses it; both evict `CacheConfig.VENUES`;
 > every venue write, `POST /venues` included, evicts the list pages in `CacheConfig.VENUE_PAGES`).
-> `GET /auctions/{id}`, `GET /auctions/{id}/bids` (history with bidder names), and `POST /auctions/{id}/cancel`
-> (ORGANIZER, owner; only SCHEDULED or LIVE without bids, one conditional UPDATE, ticket back on sale).
+> `GET /auctions/{id}` (also says whether the caller leads, `leading`; the list does not. The server does not stop a
+> leader from outbidding themselves, which is how they can reach the reserve: the client warns),
+> `GET /auctions/{id}/bids` (history with bidder names), and `POST /auctions/{id}/cancel` (ORGANIZER, owner; only SCHEDULED or LIVE without bids, one conditional UPDATE, ticket back on sale).
 > `POST /api/v1/auctions` (ORGANIZER, owner of a PUBLISHED event) creates a SCHEDULED auction for
 > one seat or one standing ticket and takes that ticket out of sale in the same transaction (`AuctionService.createAuction`);
 > `GET /api/v1/auctions?status=&eventPublicId=&page=&size=` (any logged-in user) lists auctions soonest ending first, open ones (SCHEDULED, LIVE) by default, with the public ids of the auction, event, zone and seat; it is not cached because price and bid count change on every bid. `AuctionActivationJob` (every 5 s) opens it, SCHEDULED to LIVE, once `starts_at` has passed (one conditional UPDATE with
