@@ -54,6 +54,10 @@ public class Ticket extends AuditableEntity {
     @Column(name = "status", nullable = false, length = 20)
     private TicketStatus status = TicketStatus.VALID;
 
+    /** The Idempotency-Key of the scan that checked the ticket in; {@code null} until then. */
+    @Column(name = "idempotency_key", length = 64)
+    private String idempotencyKey;
+
     /** Check-in time; set exactly when the status is {@link TicketStatus#USED}. */
     @Column(name = "used_at")
     private Instant usedAt;
