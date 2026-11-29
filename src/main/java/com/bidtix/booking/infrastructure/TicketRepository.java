@@ -65,12 +65,16 @@ public interface TicketRepository extends JpaRepository<Ticket, Long> {
             countQuery = "select count(t) from Ticket t join User u on u.id = t.ownerId where u.publicId = :ownerPublicId")
     Page<MyTicketResponse> findTicketsOfOwner(UUID ownerPublicId, Pageable pageable);
 
-    /** VALID -&gt; USED for one ticket of this event. The caller MUST check the row count: 1 means it was admitted. */
+    /**
+     * VALID -&gt; USED for one ticket of this event, keeping the scan's key. The caller MUST check the row count: 1 means
+     * it was admitted.
+     */
     @Modifying
     @Query("update Ticket t " +
-            "set t.status = TicketStatus.USED, t.usedAt = :now, t.updatedAt = :now " +
+            "set t.status = TicketStatus.USED, t.usedAt = :now, t.updatedAt = :now, t.idempotencyKey = :idempotencyKey " +
             "where t.publicId = :ticketPublicId and t.status = TicketStatus.VALID and t.eventId = :eventId")
     int checkInTicket(@Param("ticketPublicId") UUID ticketPublicId, @Param("eventId") Long eventId,
+                      @Param("idempotencyKey") String idempotencyKey,
                       @Param("now") Instant now);
 
     Optional<Ticket> findByPublicIdAndEventId(UUID publicId, Long eventId);

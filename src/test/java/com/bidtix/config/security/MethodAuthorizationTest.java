@@ -451,10 +451,10 @@ class MethodAuthorizationTest {
         UUID ticketId = UUID.randomUUID();
 
         mvc.perform(json(post("/api/v1/events/" + eventId + "/check-ins"), "ORGANIZER",
-                        "{\"ticketPublicId\":\"" + ticketId + "\"}"))
+                        "{\"ticketPublicId\":\"" + ticketId + "\"}").header("Idempotency-Key", "scan-1"))
                 .andExpect(status().isOk());
 
-        verify(checkInService).checkIn(eq(USER_ID), eq(eventId), eq(ticketId));
+        verify(checkInService).checkIn(eq(USER_ID), eq(eventId), eq(ticketId), eq("scan-1"));
     }
 
     @Test
