@@ -1,6 +1,13 @@
 spring:
   application:
     name: bidtix-backend
+  task:
+    scheduling:
+      pool:
+        # Threads for the @Scheduled jobs. A method never runs beside itself, so the three that call VNPAY (the refund
+        # job's two and the pending payment query) hold three at most and leave two for the rest. Another job that waits
+        # on an outside service needs a larger pool.
+        size: 5
   jpa:
     open-in-view: false
     hibernate:

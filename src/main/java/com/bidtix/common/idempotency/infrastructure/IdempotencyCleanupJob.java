@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
 public class IdempotencyCleanupJob {
 
     static final int BATCH_SIZE = 1000;
-    /** A run ends after this many batches, because the scheduled jobs share one thread; the next run goes on. */
+    /** A run ends after this many batches, so that it does not hold a scheduler thread for long; the next run goes on. */
     static final int MAX_BATCHES = 100;
 
     private final IdempotencyService service;
