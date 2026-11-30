@@ -31,7 +31,7 @@ must get the ticket.
   marked processed.
 - **No call inside a transaction.** A payment is taken (`FOR UPDATE SKIP LOCKED`, counted, next time planned) and
   committed, then VNPAY is called. A run asks about 20 payments at most and stops at the first call that gets no answer,
-  because the scheduled jobs share one thread.
+  so that it ends soon: the next run waits for it, and it holds one of the few scheduler threads.
 
 ### Alternatives considered
 | Option | Why not |
