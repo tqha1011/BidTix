@@ -30,7 +30,7 @@ final class RefundFixtures {
     }
 
     static Map<String, Object> row(JdbcTemplate jdbc, String txnRef) {
-        return jdbc.queryForMap("select status, failure_reason, refund_attempts, refund_requested_at is not null as claimed, "
+        return jdbc.queryForMap("select status, failure_reason, refund_attempts, refund_queries, refund_requested_at is not null as claimed, "
                 + "extract(epoch from refund_next_attempt_at - now())::int as seconds_to_next from payments where txn_ref = ?",
                 txnRef);
     }
