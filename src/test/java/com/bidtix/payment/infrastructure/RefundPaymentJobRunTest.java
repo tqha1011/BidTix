@@ -14,12 +14,16 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -33,6 +37,8 @@ class RefundPaymentJobRunTest extends PostgresIntegrationTest {
     private static final List<Map<String, String>> REQUESTS = new CopyOnWriteArrayList<>();
     /** How to answer a reference: "500", "hang-up" or "unsigned-99"; otherwise a signed refusal. */
     private static final Map<String, String> ANSWERS = new ConcurrentHashMap<>();
+    /** Run once, when the first request about that reference arrives and before it is answered. */
+    private static final Map<String, Runnable> ON_REQUEST = new ConcurrentHashMap<>();
     private static final HttpServer VNPAY = startStandIn();
 
     @DynamicPropertySource
@@ -95,6 +101,53 @@ class RefundPaymentJobRunTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void whileOneRefundIsBeingSent_theNextIsNotClaimed_soTheQueriesLeaveItAlone() {
+        String slow = refundPending();   // older, so it is sent first
+        String next = refundPending();
+        AtomicReference<Map<String, Object>> nextMeanwhile = new AtomicReference<>();
+        ON_REQUEST.put(slow, () -> {
+            // two minutes pass while this request is on its way, and the other schedule of the job runs
+            jdbc.update("update payments set refund_requested_at = refund_requested_at - interval '2 minutes' "
+                    + "where txn_ref in (?, ?)", slow, next);
+            job.confirmRefunds();
+            nextMeanwhile.set(RefundFixtures.row(jdbc, next));
+        });
+
+        job.run();
+
+        assertThat(nextMeanwhile.get()).containsEntry("claimed", false).containsEntry("refund_queries", 0);
+        assertThat(requestsFor(next)).as("sent afterwards by the same run").hasSize(1);
+    }
+
+    @Test
+    void aClaimRecordsTheMomentItsRequestIsSent_notTheStartOfTheRun() {
+        String first = refundPending();
+        String second = refundPending();
+        AtomicReference<Instant> firstArrived = new AtomicReference<>();
+        ON_REQUEST.put(first, () -> firstArrived.set(Instant.now()));
+
+        job.run();
+
+        OffsetDateTime claimed = jdbc.queryForObject(
+                "select refund_requested_at from payments where txn_ref = ?", OffsetDateTime.class, second);
+        assertThat(claimed.toInstant()).isAfter(firstArrived.get());
+    }
+
+    @Test
+    void aRefundGivenBackDuringARun_isNotTriedAgainInThatRun() {
+        String givenBack = refundPending();
+        jdbc.update("update payments set amount = ? where txn_ref = ?", 100_000_000_000_000_000L, givenBack);   // x100 overflows
+        String later = refundPending();
+        // its waiting time ends while the run is still going
+        ON_REQUEST.put(later, () -> jdbc.update(
+                "update payments set refund_next_attempt_at = now() where txn_ref = ?", givenBack));
+
+        job.run();
+
+        assertThat(RefundFixtures.row(jdbc, givenBack)).containsEntry("refund_attempts", 1).containsEntry("claimed", false);
+    }
+
+    @Test
     void theTestsDoNotRunItOnASchedule() {
         // otherwise every test context would claim other tests' payments and call the real VNPAY
         assertThat(scheduledTasks.getScheduledTasks())
@@ -119,6 +172,10 @@ class RefundPaymentJobRunTest extends PostgresIntegrationTest {
             server.createContext("/refund", exchange -> {
                 Map<String, String> request = json.readValue(exchange.getRequestBody().readAllBytes(), Map.class);
                 REQUESTS.add(request);
+                Runnable hook = ON_REQUEST.remove(request.get("vnp_TxnRef"));
+                if (hook != null) {
+                    hook.run();
+                }
                 String mode = ANSWERS.getOrDefault(request.get("vnp_TxnRef"), "");
                 if (mode.equals("hang-up")) {
                     exchange.close();   // the request arrived, no answer comes back
@@ -145,6 +202,8 @@ class RefundPaymentJobRunTest extends PostgresIntegrationTest {
                 exchange.getResponseBody().write(body);
                 exchange.close();
             });
+            // a hook may call VNPAY itself while a request is open
+            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
             server.start();
             return server;
         } catch (IOException e) {

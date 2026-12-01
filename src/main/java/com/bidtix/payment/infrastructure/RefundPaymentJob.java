@@ -61,43 +61,48 @@ public class RefundPaymentJob {
             Duration.ofMinutes(30), Duration.ofHours(2), Duration.ofHours(12));
     /** About three days of asking; after that a person has to look. */
     static final int MAX_REFUND_QUERIES = 10;
-    /** A refund requested more recently than this may still be on its way: not queried by the schedule yet. */
+    /**
+     * A refund requested more recently than this may still be on its way: not queried by the schedule yet. It must stay
+     * longer than one request can take (the timeouts in {@code buildRestClient}, 40 s together).
+     */
     private static final Duration QUERY_DELAY_AFTER_REQUEST = Duration.ofMinutes(1);
 
 
-    /** Pipelines:
-     * Transaction 1: get refund_pending payments, mark them as refunding, commit
-     * For each refunding payment, call VNPAY's refund API
-     *
-     * Step 1: get refund_pending payments
-     * Step 2: mark it as refunding */
+    /**
+     * Sends the waiting refunds, one after the other: claim one in a transaction of its own, then call VNPAY's refund API
+     * outside any transaction, then claim the next.
+     */
     // every minute by default; "-" turns it off (the tests do). Runs of one instance never overlap.
     @Scheduled(cron = "${bidtix.payment.refund-cron:0 * * * * *}")
     public void run() {
-        List<Payment> batch;
-        // one moment for the whole run: a payment given back during it waits past this, so no batch picks it up again
-        Instant now = Instant.now(clock);
+        // one moment for the whole run: a payment given back during it waits past this, so the run does not take it again
+        Instant runStart = clock.instant();
         var client = buildRestClient(properties.refundUrl());
-        do{
-            batch = transactionTemplate.execute(tx ->
-                    paymentRepository.findPaymentWithStatus(PaymentStatus.REFUND_PENDING, now, MAX_REFUND_REQUEST)
-                            .stream()
-                            .filter(payment -> paymentRepository.markRefundRequested(payment.getId(), now) == 1)
-                            .toList());
-
-            for(Payment payment : batch){
-                try{
-                    requestRefund(client, payment);
-                }
-                catch(RuntimeException e){
-                    // e.g. the database while recording the outcome: the claim stays, the others still go on
-                    metrics.jobItemFailed(Job.REFUND);
-                    log.error("Refund of payment {} could not be handled", payment.getTxnRef(), e);
-                }
+        Payment payment;
+        while((payment = takeNextRefund(runStart)) != null){
+            try{
+                requestRefund(client, payment);
+            }
+            catch(RuntimeException e){
+                // e.g. the database while recording the outcome: the claim stays, the others still go on
+                metrics.jobItemFailed(Job.REFUND);
+                log.error("Refund of payment {} could not be handled", payment.getTxnRef(), e);
             }
         }
-        while (batch.size() == MAX_REFUND_REQUEST);
+    }
 
+    /**
+     * The next refund due at {@code runStart}, claimed and committed; null when there is none. Only one at a time, and
+     * the claim records the time it is made, just before the request: {@link #confirmRefunds} runs beside this and takes
+     * a claim older than {@code QUERY_DELAY_AFTER_REQUEST} for a request that is over.
+     */
+    private Payment takeNextRefund(Instant runStart){
+        return transactionTemplate.execute(tx -> paymentRepository
+                .findPaymentWithStatus(PaymentStatus.REFUND_PENDING, runStart, 1)
+                .stream()
+                .filter(payment -> paymentRepository.markRefundRequested(payment.getId(), clock.instant()) == 1)
+                .findFirst()
+                .orElse(null));
     }
 
     /**

@@ -234,6 +234,13 @@ flags after its database commit**, or customers are refused for up to the TTL.
 `PENDING` payment is released only after the grace period, by both expiry jobs, because the provider's callback may still be
 on its way, or the query about the payment may still find it paid. The customer gets no extra time to pay. Whatever else releases the stock of an unpaid order must ask it too.
 
+**Scheduler threads** (`spring.task.scheduling.pool.size`, 5): the `@Scheduled` jobs run beside each other, on this and
+every other instance, so a new job must be safe against all of them; one method never runs beside itself. Three methods
+call VNPAY (`RefundPaymentJob.run` and `confirmRefunds`, `PaymentPendingCancelJob`) and can wait on it for long, which
+leaves two threads for the rest. **Another job that waits on an outside service needs a larger pool.** Virtual threads
+(`spring.threads.virtual.enabled`) would replace this scheduler with one that ignores the size and runs the `fixedDelay`
+jobs on a single thread.
+
 **Unpaid orders** (`booking/infrastructure/OrderCancellationJob`, every minute after the last run ended): batches of 100 expired
 `PENDING_PAYMENT` **booking** order ids are read, and each batch is one transaction: lock the orders with `FOR UPDATE SKIP LOCKED`,
 set them `CANCELLED`, stock back in the same transaction (seats `HELD -> AVAILABLE`, GA quantity added to the counter). A batch that
@@ -277,14 +284,17 @@ minutes after the payment was made, then after 1 and 24 hours (`status_queries`,
 first four times are tied to `expire-minutes` and the grace period: two must fall between the page closing and the stock
 being released. A payment is taken one at a time (`FOR UPDATE SKIP LOCKED`, `markStatusQueried`, which leaves `version`
 alone so that a callback at work does not lose) and committed before the call; a run takes 20 at most and stops at the
-first call without any answer, because the scheduled jobs share one thread. Only a signed answer with response code `00`,
+first call without any answer, so that it ends soon (see **Scheduler threads**). Only a signed answer with response code `00`,
 type `01` and transaction status `00` (and our amount; `PaymentService.confirmQueriedPayment`: tickets, or
 `REFUND_PENDING`) or `02` (`FAILED`) changes anything, and at the last query an answer showing no payment (status `01`, or
 response code `91`, signed or not) makes the payment `CANCELLED`.
 
 Refunds (`payment/infrastructure/RefundPaymentJob`, `bidtix.payment.refund-cron`, every minute in `application.yaml`; `-` turns it off, which
-`PostgresIntegrationTest` does): batches of `REFUND_PENDING` payments are locked (`SKIP LOCKED`) and claimed with
-`markRefundRequested` (1 row = yours), committed, then VNPAY is called outside any transaction. The claim is given back
+`PostgresIntegrationTest` does): one `REFUND_PENDING` payment at a time is locked (`SKIP LOCKED`), claimed with
+`markRefundRequested` (1 row = yours) and committed, then VNPAY is called outside any transaction, then the next is taken.
+Payments are chosen by the time the run started (one given back during it waits for a later run), but a claim records the
+time it is made: `confirmRefunds` runs beside `run` and takes a claim older than `QUERY_DELAY_AFTER_REQUEST` (1 m) for a
+request that is over, so **keep that longer than the connect and read timeouts together** (40 s). The claim is given back
 (`releaseRefundClaim`) only when the request certainly never reached VNPAY (it could not be built, or no connection was
 made): retried after 1, 5, then 30 minutes, 5 attempts in all. A read timeout, a broken connection, an HTTP error or any
 answer keeps the claim, so nothing is sent twice; the problem is written to `failure_reason` after `[refund]`. `handleRefundResponse` checks the signature, `vnp_ResponseCode`, then

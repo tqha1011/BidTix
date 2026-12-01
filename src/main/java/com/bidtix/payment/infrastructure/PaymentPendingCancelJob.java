@@ -29,7 +29,7 @@ import java.util.*;
 @Component
 @RequiredArgsConstructor
 public class PaymentPendingCancelJob {
-    /** At most this many payments per run: the scheduled jobs share one thread, so a run has to end soon. */
+    /** At most this many payments per run: the next run waits for this one, and it holds a scheduler thread meanwhile. */
     private static final int MAX_PER_RUN = 20;
     /**
      * When a payment is asked about, counted from the moment it was made. The first leaves the callback time to arrive.
