@@ -27,6 +27,17 @@ groups:
           summary: "Many requests end in a server error"
           description: "{{ $value | humanizePercentage }} of requests were answered with a 5xx over the last 5 minutes."
 
+      # The JVM's share of the processors it may use, 0 to 1. It says that the CPU is busy, not which code keeps it busy
+      # (profile for that). "for" lets short peaks pass.
+      - alert: HighCpuUsage
+        expr: process_cpu_usage{job="bidtix-backend"} > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The application is short of CPU"
+          description: "{{ $labels.instance }} has used more than 85% of its CPU ({{ $value | humanizePercentage }} now) for 5 minutes."
+
   - name: bidtix-background-work
     rules:
       # No "for": one skipped item is worth seeing. The job's own label arrives as exported_job (see the dashboard).

@@ -78,6 +78,44 @@ tests:
         eval_time: 12m
         exp_samples: []
 
+  - name: CPU above 85 percent fires after five minutes
+    interval: 15s
+    input_series:
+      - series: 'process_cpu_usage{job="bidtix-backend",instance="app:9001"}'
+        values: '0.95x40'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 4m45s
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 6m
+        exp_samples:
+          - labels: 'ALERTS{alertname="HighCpuUsage",alertstate="firing",severity="warning",job="bidtix-backend",instance="app:9001"}'
+            value: 1
+
+  - name: a CPU spike of four minutes stays quiet
+    interval: 15s
+    input_series:
+      - series: 'process_cpu_usage{job="bidtix-backend",instance="app:9001"}'
+        values: '0.95x16 0.3x24'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 5m15s
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 10m
+        exp_samples: []
+
+  - name: busy but under the CPU threshold stays quiet
+    interval: 15s
+    input_series:
+      - series: 'process_cpu_usage{job="bidtix-backend",instance="app:9001"}'
+        values: '0.8x40'
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 10m
+        exp_samples: []
+
   - name: one failed job item fires, then clears
     interval: 15s
     input_series:

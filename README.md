@@ -514,9 +514,9 @@ docker compose -f compose.yaml -f compose-app.yaml -f monitoring/compose.observa
 
 - The dashboard shows HTTP traffic and latency, the JVM, database connections and request threads, payments and
   background work.
-- Four [alert rules](monitoring/prometheus/alert.rule.yml): application down, many server errors, a background job that
-  skipped an item, a refund that needs a person. The command for their unit tests is at the top of
-  [the test file](monitoring/prometheus/alert.rule.test.yml).
+- Five [alert rules](monitoring/prometheus/alert.rule.yml): application down, many server errors, the application short
+  of CPU, a background job that skipped an item, a refund that needs a person. The command for their unit tests is at the
+  top of [the test file](monitoring/prometheus/alert.rule.test.yml).
 - The metrics port (9001) is not published. The application listens on it only on an internal Docker network that it
   shares with Prometheus; the Docker host can still reach it.
 - The application container runs as UID and GID 1000 so that it can read the private key: set `HOST_UID` and
