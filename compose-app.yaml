@@ -36,6 +36,14 @@ services:
     ports:
       - '127.0.0.1:${APP_PORT:-8080}:8080'
 
+    # replaces the image's HEALTHCHECK: with the monitoring profile, health is on the management port and its address
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://10.89.0.10:9001/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
     networks:
       bidtix-backend:
       bidtix-scrape:
