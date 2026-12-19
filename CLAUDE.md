@@ -140,7 +140,9 @@ The raw commands:
 **CI** (`.github/workflows/ci.yml`): every pull request into `main`, and every push to `main`, runs `make keys` (the JWT keys are git-ignored and
 the app will not start without them) and `./mvnw -B -ntp verify` on `ubuntu-latest` (Docker is there, so the Testcontainers tests run). The benchmarks are
 tagged `benchmark` and skipped. To reproduce a CI run locally: `make keys && ./mvnw -B -ntp verify` (Docker needed). A failed run keeps
-`target/surefire-reports/` as an artifact. `bidtix.scheduling.enabled=false` turns the `@Scheduled` jobs off; only a test that would race with a
+`target/surefire-reports/` as an artifact. A second job, `docker`, builds the `Dockerfile` (no push, no container run) so a broken image fails the
+check. `.github/dependabot.yml` opens weekly PRs for Maven, GitHub Actions, the Dockerfile's base images and `compose.yaml`'s images (a Spring Boot
+major bump is ignored: upgrade it by hand). `bidtix.scheduling.enabled=false` turns the `@Scheduled` jobs off; only a test that would race with a
 background job sets it (see `BookingGateRedisDownTest`).
 
 `compose.yaml` labels Redis `org.springframework.boot.ignore`: Spring Boot's Compose support would connect to it without

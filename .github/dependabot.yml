@@ -1,0 +1,35 @@
+version: 2
+
+# Weekly pull requests that bump dependencies. Each one runs the CI workflow, so a bump that breaks the build or the
+# tests is visible before it is merged. Patch and minor bumps are grouped to keep the number of pull requests low.
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      maven-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Spring Boot is upgraded by hand (it moves the whole dependency set at once).
+      - dependency-name: org.springframework.boot:*
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  # The base images in the Dockerfile (maven, eclipse-temurin) and in compose.yaml (postgres, redis).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
