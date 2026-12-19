@@ -10,14 +10,14 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp package -Dmaven.test.skip=tr
 
 
 # --- split the jar into layers for faster rebuilds and smaller image size
-FROM eclipse-temurin:21-jre-alpine AS layers
+FROM eclipse-temurin:25-jre-alpine AS layers
 WORKDIR /layers
 COPY --from=build /build/target/bidtix-backend-*.jar app.jar
 RUN java -Djarmode=tools -jar app.jar extract --layers --destination extracted
 
 
 # ---- run -----------------------------------------------------------------------------------------
-FROM eclipse-temurin:21-jre-alpine AS runtime
+FROM eclipse-temurin:25-jre-alpine AS runtime
 RUN addgroup --system app && adduser --system --ingroup app bidtix
 WORKDIR /app
 COPY --from=layers /layers/extracted/dependencies/ ./
