@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- build ---------------------------------------------------------------------------------------
-FROM maven:3.10.0-eclipse-temurin-21-alpine AS build
+FROM maven:3.10.2-eclipse-temurin-27-alpine AS build
 WORKDIR /build
 COPY pom.xml .
 COPY src src
